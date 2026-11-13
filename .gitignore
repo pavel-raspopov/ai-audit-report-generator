@@ -1,0 +1,16 @@
+# Local artifacts
+graphify-out/
+strix_runs/
+CONTEXT2.md
+CONSTRAINTS.md
+*.local.json
+node_modules/
+__pycache__/
+.env
+.env.*
+!.env.example
+
+# NestJS build/test artifacts
+dist/
+coverage/
+*.tsbuildinfo

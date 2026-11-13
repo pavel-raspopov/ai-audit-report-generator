@@ -1,0 +1,13 @@
+---
+description: Route library docs to Context7, codebase questions to Graphify, UI components to 21st.dev
+alwaysApply: true
+---
+
+# AI Tool Routing
+
+Skills live in `.agents/skills/<name>/SKILL.md`; check for a matching skill before acting and follow its workflow strictly. Full routing table is in `AGENTS.md`.
+
+- **Library/API docs questions** (React, Next.js, any SDK): use Context7 MCP (`resolve-library-id` → `query-docs`) or the `find-docs` skill. Never answer from training data alone; training data goes stale.
+- **Codebase questions** ("where is X", how modules connect): if `graphify-out/` exists, query `graphify query|path|explain` instead of grepping files.
+- **UI components/design**: use 21st.dev MCP `search` (free) for the catalog; confirm with the user before paid retrieval (`get_component`, `generate`).
+- **Pentesting (Strix) and reverse engineering (REA)**: opt-in only, when the user explicitly requests security testing or reverse engineering; authorized targets only.

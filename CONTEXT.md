@@ -1,0 +1,185 @@
+# CONTEXT.md — current project context
+
+> Snapshot for humans and agents. For decisions/history see `MEMORY.md`; for
+> task state see `PROGRESS.md`.
+
+## What this repo is
+
+Foundation for an **AI Audit Report Generator** built with NestJS 12 using an
+asynchronous request-reply flow:
+
+```
+Client ──POST /api/reports/generate──▶ ReportsController
+                                          │
+                                          ├─ validate body (Zod)
+                                          ├─ save AuditReportJob (PENDING)
+                                          └─ send { jobId, merchantId } to SQS
+                                                     │
+                                          ┌──────────▼──────────┐
+                                          │  ReportWorkerService │
+                                          │  PROCESSING → PDF    │
+                                          │  upload to S3        │
+                                          │  COMPLETED + s3Url   │
+                                          └──────────┬──────────┘
+                                                     │
+Client ──GET /api/reports/:jobId/status (SSE)◀───────┘
+```
+
+Task 1 (the trigger) is implemented. Tasks 2 (SSE) and 3 (worker) are still
+scaffolded with `TODO: [Human]` blocks.
+
+## File map
+
+```
+src/
+  main.ts                         # /api prefix, Zod pipe, ConfigService PORT
+  app.module.ts                   # Config + EventEmitter + Schedule + Reports
+  reports/
+    reports.module.ts
+    reports.controller.ts         # POST generate (202), @Sse status
+    reports.service.ts            # trigger implemented; SSE TODO
+    report-worker.service.ts      # SQS consumer + S3 uploader (TODOs)
+    reports.repository.ts         # in-memory mock DB
+    providers/
+      sqs.provider.ts             # SQS_CLIENT token + SQSClient factory
+    dto/
+      generate-report.dto.ts      # Zod schema + inferred type
+      generate-report.dto.spec.ts # real validation tests
+    interfaces/
+      report.interface.ts         # JobStatus, AuditReportJob, ReportJobPatch
+      report-job-message.interface.ts # SQS message contract
+    *.spec.ts                     # unit tests (11 passed, 15 todo)
+test/
+  app.e2e-spec.ts                 # 400 + 202 e2e, SSE todo
+```
+
+## API contracts
+
+### `POST /api/reports/generate`
+
+Body (validated by `generateReportSchema`, unknown keys rejected):
+
+```json
+{
+  "merchantId": "550e8400-e29b-41d4-a716-446655440000",
+  "dateRange": {
+    "from": "2026-01-01T00:00:00.000Z",
+    "to": "2026-01-31T23:59:59.999Z"
+  }
+}
+```
+
+- Success: **202 Accepted** + `AuditReportJob` with `status: "PENDING"`.
+- Invalid body: **400**.
+- SQS enqueue failure: **503**, and the job is marked `FAILED` with
+  `errorReason: "SQS_ENQUEUE_FAILED"`.
+- Verified against LocalStack 3.8.1 on 2026-11-13: 202 + exact message body;
+  unreachable endpoint → 503.
+
+### `GET /api/reports/:jobId/status`
+
+- Server-Sent Events (`@Sse`), emits `MessageEvent` objects with
+  `data: AuditReportJob`.
+- Must emit COMPLETED/FAILED and complete the stream.
+- Must clean up timers/listeners on client disconnect.
+- Current behaviour: empty Observable (connection stays open, no events).
+
+### Domain model (`src/reports/interfaces/report.interface.ts`)
+
+```ts
+enum JobStatus { PENDING, PROCESSING, COMPLETED, FAILED }
+
+interface ReportDateRange {
+  from: string;
+  to: string;
+}
+
+interface AuditReportJob {
+  jobId: string;
+  merchantId: string;
+  dateRange: ReportDateRange;
+  status: JobStatus;
+  s3Url?: string;
+  errorReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+### SQS message
+
+```json
+{ "jobId": "uuid", "merchantId": "uuid" }
+```
+
+Only identifiers are sent. The worker loads the job (including `dateRange`) by
+`jobId`. This is intentional: the database is the source of truth, and SQS is
+at-least-once.
+
+## Environment variables
+
+Wired through `ConfigModule.forRoot({ isGlobal: true, validationSchema })` in
+`src/app.module.ts`. See `.env.example`.
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | HTTP port (default 3000; read via `ConfigService`) |
+| `AWS_REGION` | AWS SDK region (default `us-east-1`) |
+| `REPORT_QUEUE_URL` | SQS queue URL (required) |
+| `AWS_ENDPOINT_URL` | Optional custom endpoint for LocalStack |
+| `REPORT_BUCKET` | Future: S3 bucket for generated PDFs |
+| `S3_PUBLIC_BASE_URL` | Future: optional CDN/base URL |
+
+Use the default AWS credential chain (env, profile, IAM role); do not hardcode
+keys. For LocalStack, use dummy `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+
+## Local SQS
+
+Pin LocalStack **3.8.1**. The 2026.x `latest` image requires a
+`LOCALSTACK_AUTH_TOKEN` and exits with code 55 otherwise.
+
+```bash
+docker run -d --name reports-localstack -p 4566:4566 \
+  localstack/localstack:3.8.1
+
+docker exec reports-localstack awslocal sqs create-queue --queue-name reports
+```
+
+Use:
+
+```dotenv
+REPORT_QUEUE_URL=http://localhost:4566/000000000000/reports
+AWS_ENDPOINT_URL=http://localhost:4566
+AWS_ACCESS_KEY_ID=test
+AWS_SECRET_ACCESS_KEY=test
+AWS_REGION=us-east-1
+```
+
+Do not use `docker run --rm` while debugging: if the container exits, Docker
+deletes it and `docker exec` fails with `No such container`.
+
+## Conventions
+
+- ESM: relative imports end with `.js`.
+- Type-only imports for types (`import type`).
+- Zod schemas live beside DTO types; infer types with `z.infer`.
+- Keep controllers thin; services own orchestration.
+- All job-state access goes through `ReportsRepository`.
+- Task 1 is implemented; do not rewrite it. Do not implement the remaining
+  `TODO: [Human]` blocks (SSE, worker) unless explicitly asked.
+- Tests: Vitest, Jest-compatible API. Unit tests use the real in-memory
+  repository and a fake `SQS_CLIENT`; e2e overrides `SQS_CLIENT` too.
+
+## Tooling available
+
+- Harness skills in `.agents/skills/` (load via `skill` tool).
+- Context7 MCP for current library docs.
+- `AGENTS.md` for routing rules; `references/` for checklists.
+- Graphify/Strix/REA are opt-in; not configured for this repo yet.
+
+## Next session start
+
+1. Read `MEMORY.md` → `PROGRESS.md` → this file.
+2. Run `npm test`, `npm run test:e2e`, and `npm run build` to confirm the
+   baseline.
+3. Pick the next unchecked item in `PROGRESS.md`.
