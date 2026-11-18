@@ -25,8 +25,8 @@ Client ──POST /api/reports/generate──▶ ReportsController
 Client ──GET /api/reports/:jobId/status (SSE)◀───────┘
 ```
 
-Task 1 (the trigger) is implemented. Tasks 2 (SSE) and 3 (worker) are still
-scaffolded with `TODO: [Human]` blocks.
+Task 1 (the trigger) and Task 2 (SSE status stream) are implemented. Task 3
+(the worker) is still scaffolded with `TODO: [Human]` blocks.
 
 ## File map
 
@@ -37,7 +37,7 @@ src/
   reports/
     reports.module.ts
     reports.controller.ts         # POST generate (202), @Sse status
-    reports.service.ts            # trigger implemented; SSE TODO
+    reports.service.ts            # trigger + SSE status stream implemented
     report-worker.service.ts      # SQS consumer + S3 uploader (TODOs)
     reports.repository.ts         # in-memory mock DB
     providers/
@@ -80,9 +80,21 @@ Body (validated by `generateReportSchema`, unknown keys rejected):
 
 - Server-Sent Events (`@Sse`), emits `MessageEvent` objects with
   `data: AuditReportJob`.
-- Must emit COMPLETED/FAILED and complete the stream.
-- Must clean up timers/listeners on client disconnect.
-- Current behaviour: empty Observable (connection stays open, no events).
+- Unknown `jobId`: **404**. `streamJobStatus` is `async`, so the existence
+  check runs before the first write and Nest can still set the status code.
+- The current snapshot is emitted **immediately** on connect, before polling.
+- While PENDING/PROCESSING: poll `ReportsRepository` every 2s
+  (`interval` + `switchMap`). This is the chosen mechanism; do not add
+  `EventEmitter2` wiring for Task 2.
+- COMPLETED/FAILED: emit the terminal snapshot, then complete the stream.
+  If the job is already terminal on connect, emit once and complete without
+  creating a poll timer.
+- Client contract: the browser's `EventSource` reconnects automatically when
+  the server closes the stream, so the client must call `eventSource.close()`
+  after a terminal status.
+- Client disconnect: RxJS teardown must stop the interval/subscription.
+- Implemented 2026-11-18: 404, immediate snapshot, 2s polling, terminal
+  completion, already-terminal fast path, and teardown on disconnect.
 
 ### Domain model (`src/reports/interfaces/report.interface.ts`)
 

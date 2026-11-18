@@ -3,18 +3,19 @@
 > Update this file at the end of every session. Keep it factual: what changed,
 > what was verified, what is next.
 
-## Session handoff (2026-11-13)
+## Session handoff (2026-11-18)
 
-- **Current state:** Task 1 is complete, tested, smoke-tested, and committed.
-  Build, lint, unit, and e2e are green.
-- **Next task:** Task 2 — implement `ReportsService.streamJobStatus` (SSE).
+- **Current state:** Tasks 1 and 2 are complete and green. Task 2 (SSE) is
+  implemented and tested, including disconnect/leak cleanup.
+- **Next task:** Task 3 — implement `ReportWorkerService`.
 - **Read first:** `MEMORY.md` → `CONTEXT.md` → this file.
-- **Baseline check:** `npm test`, `npm run test:e2e`, `npm run build`.
+- **Baseline check:** `npm run build`, `npm run lint`, `npm test`,
+  `npm run test:e2e`.
 - **Local SQS:** LocalStack `3.8.1` is pinned; see `CONTEXT.md` → “Local SQS”.
-- **Do not rewrite:** `ReportsService.createReportJob` (Task 1).
-- **Task 2 requirements:** return `Observable<MessageEvent>`; poll every 2s or
-  use `EventEmitter2`; emit COMPLETED/FAILED then `complete()`; clean up
-  timers/listeners on client disconnect; optional immediate snapshot.
+- **Do not rewrite:** `ReportsService.createReportJob` (Task 1) or
+  `ReportsService.streamJobStatus` (Task 2).
+- **SSE contract:** one `interval` per client; `EventSource` auto-reconnects,
+  so the client must `close()` on COMPLETED/FAILED.
 
 ## Session 2026-11-10 — bootstrap
 
@@ -134,10 +135,95 @@
 
 Task 1 is signed off.
 
+## Session 2026-11-16 — Task 2 test scaffolding + design
+
+### Decisions
+
+- Polling every 2s (`interval` + `switchMap`); one mechanism only, no
+  `EventEmitter2`.
+- Async `@Sse` setup (`Promise<Observable<MessageEvent>>`), so an unknown id
+  is a real **404** before headers are committed.
+- Snapshot-first: emit the job loaded during setup; no duplicate read at t=0.
+- Terminal-on-connect emits once, completes, and never subscribes the poll.
+- Client must call `eventSource.close()` after a terminal event, because
+  `EventSource` reconnects when the server closes the stream.
+
+### Implemented (tests + docs only)
+
+- [x] Added `streamJobStatus` specs: 404, immediate snapshot, terminal
+  COMPLETED, terminal FAILED, already-terminal.
+- [x] Refactored specs: Nest `MessageEvent` type, `makeJob` helper,
+  `toMatchObject` assertions, stream-error capture, lint-clean imports.
+- [x] Fixed the FAILED spec: FAILED is a normal terminal event followed by
+  `complete()`, not an Observable error.
+- [x] Removed the stray `node:diagnostics_channel` import from the service.
+- [x] Updated `CONTEXT.md` (SSE contract) and `MEMORY.md` (decisions).
+- [ ] Implement the polling/terminal stream (human-owned).
+- [ ] Fill the disconnect/leak `it.todo`s.
+
+### Verification (2026-11-16)
+
+| Check | Result |
+| --- | --- |
+| `npm run build` | ✅ |
+| `npm run lint` | ✅ |
+| `npx tsc --noEmit` | ✅ |
+| `npm run test:e2e` | ✅ 1 file, 2 passed, 1 todo |
+| `npm test` | ⚠️ 13 passed, 3 failed, 13 todo — red by design |
+
+## Session 2026-11-18 — Task 2 implementation + close
+
+### Implemented
+
+- [x] `streamJobStatus`: async 404, snapshot-first, 2s `interval` +
+  `switchMap` polling, `filter(Boolean)`, `takeWhile(..., true)`,
+  `map(job => ({ data: job }))`.
+- [x] Terminal COMPLETED/FAILED emit and complete the stream; an
+  already-terminal job completes before `poll$` is subscribed (no timer).
+- [x] Disconnect spec: 2 calls + 1 timer before unsubscribe; 2 calls +
+  0 timers after 10s.
+- [x] No-leak spec: 5 open/close cycles → 10 calls, 0 timers.
+- [x] Simplified `isTerminal` to accept `JobStatus`; documented the null-poll
+  assumption in the service.
+- [x] Added the `socratic-tutor` skill (from `janestreet/agent_skills`) and
+  routed it in `AGENTS.md`; updated `MEMORY.md` and `CONTEXT.md`.
+
+### Verification (2026-11-18)
+
+| Check | Result |
+| --- | --- |
+| `npm run build` | ✅ |
+| `npm run lint` | ✅ |
+| `npx tsc --noEmit` | ✅ |
+| `npm test` | ✅ 18 passed, 11 todo |
+| `npm run test:e2e` | ✅ 1 file, 2 passed, 1 todo |
+
+Task 2 is signed off.
+
+### Topic summary (for a cleared context)
+
+- `@Sse` returns `Observable<MessageEvent>`; Nest JSON-serializes `data` and
+  ends the response when the observable completes.
+- An async `@Sse` setup lets the existence check throw a real 404 before
+  headers are committed.
+- `concat(of(snapshot), poll$)` emits current state first; `concat` is
+  sequential (subscribe to the next source only after the previous completes),
+  unlike `merge`.
+- `takeWhile(pred, true)` includes the terminal value and completes; the
+  completion unsubscribes upstream, tearing down the interval. Already-terminal
+  therefore never subscribes `poll$`.
+- `EventSource` auto-reconnects when the server closes; the client must call
+  `close()` on COMPLETED/FAILED.
+- Cleanup tests must assert a live timer before unsubscribe, then a frozen
+  call count and zero timers after it; otherwise `of(snapshot)` and a leaking
+  stream both pass.
+
 ## Next up (human-owned)
 
-- [ ] Task 2: implement `ReportsService.streamJobStatus` (poll or
-  EventEmitter2, terminal event + **disconnect cleanup**).
+- [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
+  event + disconnect cleanup). Signed off 2026-11-18.
+- [ ] Optional: add an e2e SSE transport spec (`test/app.e2e-spec.ts` still
+  has an `it.todo`).
 - [ ] Task 3: implement `ReportWorkerService` (consume SQS, PROCESSING, mock
   PDF, S3 `PutObjectCommand`, COMPLETED + `s3Url`, delete message, FAILED path).
 - [ ] Replace in-memory repository with real persistence.

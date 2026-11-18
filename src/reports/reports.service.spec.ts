@@ -1,11 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { SendMessageCommand } from '@aws-sdk/client-sqs';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import type { MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
 import { validate, version } from 'uuid';
 import type { GenerateReportDto } from './dto/generate-report.dto.js';
-import { JobStatus } from './interfaces/report.interface.js';
+import {
+  JobStatus,
+  type AuditReportJob,
+} from './interfaces/report.interface.js';
 import { SQS_CLIENT } from './providers/sqs.provider.js';
 import { ReportsRepository } from './reports.repository.js';
 import { ReportsService } from './reports.service.js';
@@ -118,10 +123,201 @@ describe('ReportsService', () => {
     expect(failedJob.errorReason).toBe('SQS_ENQUEUE_FAILED');
   });
 
-  it.todo('streamJobStatus emits the current snapshot immediately');
-  it.todo('streamJobStatus completes after COMPLETED or FAILED');
-  it.todo(
-    'streamJobStatus cleans up its timer/subscription when the client disconnects',
-  );
-  it.todo('streamJobStatus does not leak listeners across many connections');
+  describe('streamJobStatus', () => {
+    const makeJob = (
+      overrides: Partial<AuditReportJob> = {},
+    ): AuditReportJob => {
+      const now = new Date().toISOString();
+      return {
+        jobId: randomUUID(),
+        merchantId: validDto.merchantId,
+        dateRange: validDto.dateRange,
+        status: JobStatus.PENDING,
+        createdAt: now,
+        updatedAt: now,
+        ...overrides,
+      };
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('rejects with NotFoundException for an unknown job id', async () => {
+      const findById = vi.spyOn(repository, 'findById');
+
+      await expect(
+        service.streamJobStatus('00000000-0000-4000-8000-000000000000'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(findById).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('emits the current snapshot immediately', async () => {
+      const job = makeJob();
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      const stream = await service.streamJobStatus(job.jobId);
+      const subscription = stream.subscribe((event) => events.push(event));
+
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(events).toHaveLength(1);
+      expect(events[0].data).toEqual(job);
+
+      subscription.unsubscribe();
+    });
+
+    it('completes after COMPLETED', async () => {
+      const job = makeJob();
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      let completed = false;
+      let streamError: unknown;
+
+      const stream = await service.streamJobStatus(job.jobId);
+      stream.subscribe({
+        next: (event) => events.push(event),
+        error: (error) => {
+          streamError = error;
+        },
+        complete: () => {
+          completed = true;
+        },
+      });
+
+      await repository.updateStatus(job.jobId, { status: JobStatus.COMPLETED });
+
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(streamError).toBeUndefined();
+      expect(events).toHaveLength(2);
+      expect(events[0].data).toMatchObject({ status: JobStatus.PENDING });
+      expect(events[1].data).toMatchObject({ status: JobStatus.COMPLETED });
+      expect(completed).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(events).toHaveLength(2);
+    });
+
+    it('completes after FAILED', async () => {
+      const job = makeJob();
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      let completed = false;
+      let streamError: unknown;
+
+      const stream = await service.streamJobStatus(job.jobId);
+      stream.subscribe({
+        next: (event) => events.push(event),
+        error: (error) => {
+          streamError = error;
+        },
+        complete: () => {
+          completed = true;
+        },
+      });
+
+      await repository.updateStatus(job.jobId, {
+        status: JobStatus.FAILED,
+        errorReason: 'PDF_RENDER_FAILED',
+      });
+
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(streamError).toBeUndefined();
+      expect(events).toHaveLength(2);
+      expect(events[0].data).toMatchObject({ status: JobStatus.PENDING });
+      expect(events[1].data).toMatchObject({
+        status: JobStatus.FAILED,
+        errorReason: 'PDF_RENDER_FAILED',
+      });
+      expect(completed).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(events).toHaveLength(2);
+    });
+
+    it('emits once and completes immediately for an already-terminal job', async () => {
+      const job = makeJob({
+        status: JobStatus.COMPLETED,
+        s3Url: 'https://cdn.example.com/reports/job.pdf',
+      });
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      let completed = false;
+      let streamError: unknown;
+
+      const stream = await service.streamJobStatus(job.jobId);
+      stream.subscribe({
+        next: (event) => events.push(event),
+        error: (error) => {
+          streamError = error;
+        },
+        complete: () => {
+          completed = true;
+        },
+      });
+
+      expect(streamError).toBeUndefined();
+      expect(events).toHaveLength(1);
+      expect(events[0].data).toMatchObject({
+        status: JobStatus.COMPLETED,
+        s3Url: job.s3Url,
+      });
+      expect(completed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('cleans up its timer/subscription when the client disconnects', async () => {
+      const findById = vi.spyOn(repository, 'findById');
+      const job = makeJob();
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      const stream = await service.streamJobStatus(job.jobId);
+      const subscription = stream.subscribe((event) => events.push(event));
+
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(findById).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      subscription.unsubscribe();
+
+      await vi.advanceTimersByTimeAsync(10000);
+
+      expect(findById).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not leak listeners across many connections', async () => {
+      const findById = vi.spyOn(repository, 'findById');
+      const job = makeJob();
+      await repository.save(job);
+
+      for (let i = 0; i < 5; i++) {
+        const stream = await service.streamJobStatus(job.jobId);
+        const subscription = stream.subscribe(() => {});
+
+        await vi.advanceTimersByTimeAsync(2000);
+
+        subscription.unsubscribe();
+      }
+
+      expect(findById).toHaveBeenCalledTimes(10);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
 });

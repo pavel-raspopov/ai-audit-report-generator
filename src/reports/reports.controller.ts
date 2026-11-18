@@ -41,7 +41,7 @@ export class ReportsController {
    * they reach the database.
    */
   @Sse(':jobId/status')
-  status(@Param('jobId') jobId: string): Observable<MessageEvent> {
+  status(@Param('jobId') jobId: string): Promise<Observable<MessageEvent>> {
     return this.reportsService.streamJobStatus(jobId);
   }
 }

@@ -5,11 +5,21 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Observable } from 'rxjs';
+import {
+  concat,
+  filter,
+  interval,
+  map,
+  Observable,
+  of,
+  switchMap,
+  takeWhile,
+} from 'rxjs';
 import type { GenerateReportDto } from './dto/generate-report.dto.js';
 import type { ReportJobMessage } from './interfaces/report-job-message.interface.js';
 import {
@@ -82,34 +92,37 @@ export class ReportsService {
     return job;
   }
 
+  private isTerminal(status: JobStatus): boolean {
+    return status === JobStatus.COMPLETED || status === JobStatus.FAILED;
+  }
+
   /**
    * Task 2: stream job status over SSE.
    *
-   * TODO: [Human] Implement the SSE stream. Steps:
-   * 1. Load the job and decide what to do when it does not exist (Nest cannot
-   *    change the HTTP status once the stream has started, so check first).
-   * 2. Choose ONE update mechanism:
-   *    a. Poll: `interval(2000).pipe(switchMap(() => repository.findById(jobId)))`.
-   *    b. Events: `EventEmitter2` emits `report.completed` / `report.failed`
-   *       from the worker; map those to this Observable.
-   * 3. Map each job snapshot to `MessageEvent`: `{ data: job }`.
-   * 4. Emit the terminal state (COMPLETED or FAILED) and call
-   *    `subscriber.complete()` so EventSource closes the connection.
-   * 5. CRITICAL: handle client disconnect. In the teardown function, clear
-   *    every timer and unsubscribe every inner subscription:
-   *    `return () => { clearInterval(timer); pollSub?.unsubscribe(); }`.
-   *    Without this, each disconnected client leaks a timer/subscription.
-   * 6. Optional: emit an immediate PENDING/PROCESSING snapshot so the client
-   *    does not wait 2 seconds for the first event.
+   * The job is loaded before the stream starts, so an unknown id is a real
+   * 404 (Nest cannot change the status once the stream has started). On
+   * subscribe the snapshot is emitted immediately, then the job is polled
+   * every 2s. COMPLETED/FAILED is emitted, the stream completes, and the
+   * interval is torn down. A job that is already terminal on connect
+   * completes before `poll$` is ever subscribed, so no timer is created.
    */
-  streamJobStatus(_jobId: string): Observable<MessageEvent> {
-    return new Observable<MessageEvent>(() => {
-      // TODO: [Human] Implement polling/EventEmitter2 and terminal emission.
-      return () => {
-        // TODO: [Human] Cleanup: clear timers, unsubscribe inner subscriptions,
-        // and remove any EventEmitter2 listeners registered above.
-      };
-    });
+  async streamJobStatus(jobId: string): Promise<Observable<MessageEvent>> {
+    const job = await this.reportsRepository.findById(jobId);
+    if (job === null) {
+      throw new NotFoundException();
+    }
+
+    const poll$ = interval(2000).pipe(
+      switchMap(() => this.reportsRepository.findById(jobId)),
+      // The in-memory repository never deletes jobs; if real persistence
+      // returns null, drop it and keep polling instead of emitting null.
+      filter(Boolean),
+    );
+
+    return concat(of(job), poll$).pipe(
+      takeWhile((job) => !this.isTerminal(job.status), true),
+      map((job) => ({ data: job })),
+    );
   }
 
   /** Read model used by the SSE endpoint (and future REST endpoints). */

@@ -22,6 +22,8 @@
 - `AGENTS.md` (harness) is authoritative; its project-specific section was
   extended for this repo. Do not overwrite it with a Nest-generated `AGENTS.md`.
 - `.gitattributes` pins `* -text` (vendored files byte-identical).
+- Added the `socratic-tutor` skill (from `janestreet/agent_skills`) on
+  2026-11-18 for implementation tutoring and post-task topic summaries.
 
 ## Stack (installed versions)
 
@@ -52,10 +54,10 @@
 4. **Mock persistence only.** `ReportsRepository` is an in-memory `Map`.
    Replace it behind the same interface; no DB driver was added. State is
    per-process, so a separate worker process will not see API-created jobs.
-5. **Task 1 is implemented; Tasks 2 and 3 are not.** `createReportJob` is done
-   and tested. Do not rewrite it. The SSE stream (`streamJobStatus`) and
-   `ReportWorkerService` still contain `TODO: [Human]` blocks; do not implement
-   them unless explicitly asked.
+5. **Tasks 1 and 2 are implemented; Task 3 is not.** `createReportJob` and
+   `streamJobStatus` are done and tested. Do not rewrite them.
+   `ReportWorkerService` still contains `TODO: [Human]` blocks; do not
+   implement it unless explicitly asked.
 6. **One worker strategy.** `ReportWorkerService` has an `@Interval` stub.
    The human must choose either `sqs-consumer` or scheduled long-polling, not
    both. `@nestjs/schedule` is already wired in `AppModule`.
@@ -67,6 +69,18 @@
 9. **IDs.** Production uses `randomUUID()` from `node:crypto` (UUID v4).
    The `uuid` package is a dev dependency used only by tests for
    `validate()` / `version()`.
+10. **Task 2 mechanism (decided 2026-11-16).** Poll `ReportsRepository` every
+    2s with `interval` + `switchMap`; do not add `EventEmitter2` wiring.
+    `streamJobStatus` is `async` and returns
+    `Promise<Observable<MessageEvent>>` so an unknown id is a real 404 before
+    the stream starts.
+11. **SSE stream shape.** Emit the snapshot loaded during setup first, then
+    poll; `takeWhile(job => !isTerminal(job.status), true)` emits the terminal
+    event and completes. A job that is already terminal on connect emits once
+    and completes without creating a timer.
+12. **SSE client contract.** After a terminal event the server completes the
+    stream; the browser's `EventSource` reconnects automatically, so the
+    client must call `eventSource.close()` on COMPLETED/FAILED.
 
 ## Commands
 
@@ -100,20 +114,21 @@ If LocalStack fails to start, `docker exec` then reports
 `No such container: reports-localstack`. Omit `--rm` while troubleshooting and
 read `docker logs reports-localstack`.
 
-## Verification (last run: 2026-11-13)
+## Verification (last run: 2026-11-18, Tasks 1–2 complete)
 
 | Check | Result |
 | --- | --- |
 | `npm run build` | ✅ |
-| `npm test` | ✅ 4 files, 11 passed, 15 todo |
-| `npm run test:e2e` | ✅ 1 file, 2 passed, 1 todo |
 | `npm run lint` | ✅ |
-| Manual smoke (LocalStack 3.8.1) | ✅ 202 + exact SQS body; 503 on unreachable endpoint |
+| `npx tsc --noEmit` | ✅ |
+| `npm test` | ✅ 18 passed, 11 todo |
+| `npm run test:e2e` | ✅ 1 file, 2 passed, 1 todo |
+| Manual smoke (LocalStack 3.8.1, 2026-11-13) | ✅ 202 + exact SQS body; 503 on unreachable endpoint |
 
 ## Known gaps / risks
 
-- Task 2 (SSE) is an empty Observable; the endpoint stays open and emits
-  nothing.
+- SSE holds one 2s interval per connected client; there is no connection cap
+  or heartbeat. Revisit before exposing the endpoint broadly.
 - Task 3 (worker) is a no-op; no SQS consumption, PDF generation, or S3 upload.
 - No auth, authorization, rate limiting, or idempotency key on the trigger.
 - No real database; the in-memory repository is per-process.

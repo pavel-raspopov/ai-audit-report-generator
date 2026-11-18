@@ -73,6 +73,7 @@ Skills live in `.agents/skills/<name>/SKILL.md`. Check for a matching skill befo
 | Framework/library implementation decisions | `source-driven-development` |
 | High-stakes decisions / adversarial review | `doubt-driven-development` |
 | Session start / choosing a skill | `using-agent-skills` |
+| Implementation tutoring / post-task topic summary | `socratic-tutor` |
 
 Lifecycle slash commands are available too: `/spec`, `/plan`, `/build`, `/test`, `/constraints`, `/review`, `/code-simplify`, `/webperf`, `/ship`.
 
