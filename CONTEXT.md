@@ -48,9 +48,9 @@ src/
     interfaces/
       report.interface.ts         # JobStatus, AuditReportJob, ReportJobPatch
       report-job-message.interface.ts # SQS message contract
-    *.spec.ts                     # unit tests (11 passed, 15 todo)
+    *.spec.ts                     # unit tests (18 passed, 11 todo)
 test/
-  app.e2e-spec.ts                 # 400 + 202 e2e, SSE todo
+  app.e2e-spec.ts                 # 400 + 202 + SSE transport e2e (5 tests)
 ```
 
 ## API contracts
@@ -177,8 +177,8 @@ deletes it and `docker exec` fails with `No such container`.
 - Zod schemas live beside DTO types; infer types with `z.infer`.
 - Keep controllers thin; services own orchestration.
 - All job-state access goes through `ReportsRepository`.
-- Task 1 is implemented; do not rewrite it. Do not implement the remaining
-  `TODO: [Human]` blocks (SSE, worker) unless explicitly asked.
+- Tasks 1 and 2 are implemented; do not rewrite them. Do not implement the
+  remaining `TODO: [Human]` block (worker) unless explicitly asked.
 - Tests: Vitest, Jest-compatible API. Unit tests use the real in-memory
   repository and a fake `SQS_CLIENT`; e2e overrides `SQS_CLIENT` too.
 

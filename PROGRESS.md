@@ -218,12 +218,49 @@ Task 2 is signed off.
   call count and zero timers after it; otherwise `of(snapshot)` and a leaking
   stream both pass.
 
+## Session 2026-11-20 — SSE e2e transport spec
+
+### Implemented
+
+- [x] Added a real-socket SSE spec to `test/app.e2e-spec.ts`
+  (`app.listen(0)` + `fetch` stream parser), so the assertions are on the
+  wire, not on the observable:
+  - 200 + `text/event-stream`; first event is the `PENDING` snapshot.
+  - Flipping the job to `COMPLETED` mid-stream yields the terminal event with
+    `s3Url`, and then the response **ends** (server closed the stream).
+  - `FAILED` arrives as a normal terminal event, then the response ends.
+  - Unknown `jobId` is a 404 JSON body, not a stream (no headers committed).
+- [x] Hoisted the request payload to a file-level `const` (was duplicated).
+- [x] The e2e app now listens on an ephemeral port; the two existing supertest
+  tests are unchanged and still pass.
+
+### Verification (2026-11-20)
+
+| Check | Result |
+| --- | --- |
+| `npm run test:e2e` | ✅ 1 file, 5 passed |
+| `npm test` | ✅ 18 passed, 11 todo |
+| `npm run build` | ✅ |
+| `npm run lint` | ✅ |
+| `npx tsc --noEmit` | ✅ |
+| `npx prettier --check test/app.e2e-spec.ts` | ✅ |
+
+### Notes (open questions, not decided)
+
+- The SSE stream re-emits the identical payload on every 2-second poll; a
+  client gets ~30 unchanged `PENDING` events per minute. Deduping by
+  `updatedAt` (or `distinctUntilChanged` on a key) is worth deciding before
+  the worker starts flipping status.
+- Manual end-to-end run against LocalStack 3.8.1 on 2026-11-20: 202 + exact
+  SQS body, SSE snapshot then polls, 404 for an unknown id. The pipeline stops
+  at the worker, as expected.
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
   event + disconnect cleanup). Signed off 2026-11-18.
-- [ ] Optional: add an e2e SSE transport spec (`test/app.e2e-spec.ts` still
-  has an `it.todo`).
+- [x] Optional: add an e2e SSE transport spec (`test/app.e2e-spec.ts`) —
+  done 2026-11-20; no todos left in the e2e suite.
 - [ ] Task 3: implement `ReportWorkerService` (consume SQS, PROCESSING, mock
   PDF, S3 `PutObjectCommand`, COMPLETED + `s3Url`, delete message, FAILED path).
 - [ ] Replace in-memory repository with real persistence.

@@ -24,6 +24,10 @@
 - `.gitattributes` pins `* -text` (vendored files byte-identical).
 - Added the `socratic-tutor` skill (from `janestreet/agent_skills`) on
   2026-11-18 for implementation tutoring and post-task topic summaries.
+- Working mode with the owner (2026-11-20): he writes the implementation while
+  the agent coordinates and points to exact files/functions; after a task the
+  agent summarizes what changed, then asks Socratic questions in a relaxed
+  style (no diagnostic, no skill map).
 
 ## Stack (installed versions)
 
@@ -114,7 +118,7 @@ If LocalStack fails to start, `docker exec` then reports
 `No such container: reports-localstack`. Omit `--rm` while troubleshooting and
 read `docker logs reports-localstack`.
 
-## Verification (last run: 2026-11-18, Tasks 1–2 complete)
+## Verification (last run: 2026-11-20, Tasks 1–2 complete)
 
 | Check | Result |
 | --- | --- |
@@ -122,8 +126,9 @@ read `docker logs reports-localstack`.
 | `npm run lint` | ✅ |
 | `npx tsc --noEmit` | ✅ |
 | `npm test` | ✅ 18 passed, 11 todo |
-| `npm run test:e2e` | ✅ 1 file, 2 passed, 1 todo |
-| Manual smoke (LocalStack 3.8.1, 2026-11-13) | ✅ 202 + exact SQS body; 503 on unreachable endpoint |
+| `npm run test:e2e` | ✅ 1 file, 5 passed |
+| Manual smoke (LocalStack 3.8.1, 2026-11-20) | ✅ 202 + exact SQS body; SSE snapshot then 2s polls; 404 for unknown id |
+| Failure path (2026-11-13) | ✅ unreachable SQS endpoint → 503, job `FAILED` |
 
 ## Known gaps / risks
 

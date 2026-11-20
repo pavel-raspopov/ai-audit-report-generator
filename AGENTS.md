@@ -136,10 +136,10 @@ npm run format
 
 ### Boundaries
 
-- **Task 1 (`createReportJob`) is implemented — do not rewrite it.** The
-  remaining `TODO: [Human]` blocks are the SSE stream in `ReportsService` and
-  the worker in `ReportWorkerService`. Do not implement them unless the user
-  explicitly asks; the owner is writing that business logic for practice.
+- **Tasks 1 and 2 are implemented — do not rewrite `createReportJob` or
+  `streamJobStatus`.** The remaining `TODO: [Human]` block is the worker in
+  `ReportWorkerService`. Do not implement it unless the user explicitly asks;
+  the owner is writing that business logic for practice.
 - Do not add AWS SDK calls, database drivers, PDF renderers, or RxJS stream
   logic beyond the existing Task 1 SQS producer as "helpful" extras.
 - Keep job-state access behind `ReportsRepository`; it is currently an
