@@ -85,6 +85,25 @@
 12. **SSE client contract.** After a terminal event the server completes the
     stream; the browser's `EventSource` reconnects automatically, so the
     client must call `eventSource.close()` on COMPLETED/FAILED.
+13. **Worker S3 URL (2026-11-20).** `S3_PUBLIC_BASE_URL` wins when set
+    (LocalStack path-style, CDN or custom domain); otherwise the worker builds
+    the AWS virtual-hosted-style URL
+    `https://<bucket>.s3.<region>.amazonaws.com/<key>`. `S3_PUBLIC_BASE_URL`
+    is optional, so it is read with `config.get`, never `getOrThrow`.
+14. **Worker polling (2026-11-23).** `@Interval(5_000)` plus
+    `ReceiveMessageCommand` with `MaxNumberOfMessages: 1` and
+    `WaitTimeSeconds: 2`; `isPolling` guards re-entry because `@Interval` does
+    not await the previous run. One message per poll: with a 3s render and the
+    queue's 30s default visibility timeout, a batch of 10 would let the last
+    message become visible while it was still being processed.
+15. **Message validation and delete policy (2026-11-23).**
+    `reportJobMessageSchema` (Zod) in `src/reports/dto/report-job-message.schema.ts`
+    is the message contract, and `ReportJobMessage` is inferred from it;
+    `JSON.parse` output is validated with `safeParse`.
+    `DeleteMessage` runs only after `processJob` resolves. A message whose body
+    fails validation is dropped (logged) because it cannot be attributed to a
+    job; an infrastructure failure before `processJob` can mark the job
+    terminal leaves the message on the queue for redelivery.
 
 ## Commands
 
@@ -118,25 +137,32 @@ If LocalStack fails to start, `docker exec` then reports
 `No such container: reports-localstack`. Omit `--rm` while troubleshooting and
 read `docker logs reports-localstack`.
 
-## Verification (last run: 2026-11-20, Tasks 1–2 complete)
+## Verification (last run: 2026-11-23, Tasks 1–3 implemented)
 
 | Check | Result |
 | --- | --- |
 | `npm run build` | ✅ |
 | `npm run lint` | ✅ |
 | `npx tsc --noEmit` | ✅ |
-| `npm test` | ✅ 18 passed, 11 todo |
+| `npm test` | ✅ 26 passed, 4 todo |
 | `npm run test:e2e` | ✅ 1 file, 5 passed |
 | Manual smoke (LocalStack 3.8.1, 2026-11-20) | ✅ 202 + exact SQS body; SSE snapshot then 2s polls; 404 for unknown id |
+| Manual smoke (LocalStack 3.8.1, 2026-11-23) | ✅ happy path `PENDING → PROCESSING → COMPLETED` + `s3Url`, queue drained 0/0, object in the bucket; failure path `FAILED` + `WORKER_PROCESSING_FAILED` |
 | Failure path (2026-11-13) | ✅ unreachable SQS endpoint → 503, job `FAILED` |
 
 ## Known gaps / risks
 
 - SSE holds one 2s interval per connected client; there is no connection cap
   or heartbeat. Revisit before exposing the endpoint broadly.
-- Task 3 (worker) is a no-op; no SQS consumption, PDF generation, or S3 upload.
+- Task 3 has no dead-letter queue and no retry counter: a `FAILED` job's
+  message is deleted, so a transient S3/database outage fails the job for
+  good. Add a DLQ + `maxReceiveCount` before production.
+- No real PDF generation, S3 bucket, or production SQS queue provisioned.
+- `s3Url` points at a private object: S3 blocks public access by default, so
+  the URL 403s for a client unless the bucket policy allows reads. A presigned
+  URL with an expiry is the likely production answer; decide before exposing
+  the link.
 - No auth, authorization, rate limiting, or idempotency key on the trigger.
 - No real database; the in-memory repository is per-process.
 - `npm audit` reports 5 vulnerabilities (2 low, 1 moderate, 2 high). Not
   triaged; the only fix is a breaking `@nestjs/mau` downgrade.
-- No real PDF generation, S3 bucket, or production SQS queue provisioned.

@@ -25,8 +25,8 @@ Client ──POST /api/reports/generate──▶ ReportsController
 Client ──GET /api/reports/:jobId/status (SSE)◀───────┘
 ```
 
-Task 1 (the trigger) and Task 2 (SSE status stream) are implemented. Task 3
-(the worker) is still scaffolded with `TODO: [Human]` blocks.
+Tasks 1–3 are implemented: the trigger, the SSE status stream and the worker
+pipeline (SQS poll → mock PDF → S3 → COMPLETED).
 
 ## File map
 
@@ -38,17 +38,18 @@ src/
     reports.module.ts
     reports.controller.ts         # POST generate (202), @Sse status
     reports.service.ts            # trigger + SSE status stream implemented
-    report-worker.service.ts      # SQS consumer + S3 uploader (TODOs)
+    report-worker.service.ts      # @Interval poller, mock PDF, S3 upload
     reports.repository.ts         # in-memory mock DB
     providers/
       sqs.provider.ts             # SQS_CLIENT token + SQSClient factory
+      s3.provider.ts              # S3_CLIENT token + S3Client factory
     dto/
       generate-report.dto.ts      # Zod schema + inferred type
       generate-report.dto.spec.ts # real validation tests
+      report-job-message.schema.ts # SQS message contract (Zod + inferred type)
     interfaces/
       report.interface.ts         # JobStatus, AuditReportJob, ReportJobPatch
-      report-job-message.interface.ts # SQS message contract
-    *.spec.ts                     # unit tests (18 passed, 11 todo)
+    *.spec.ts                     # unit tests (26 passed, 4 todo)
 test/
   app.e2e-spec.ts                 # 400 + 202 + SSE transport e2e (5 tests)
 ```
@@ -128,6 +129,12 @@ Only identifiers are sent. The worker loads the job (including `dateRange`) by
 `jobId`. This is intentional: the database is the source of truth, and SQS is
 at-least-once.
 
+The contract is `reportJobMessageSchema` (Zod) in
+`src/reports/dto/report-job-message.schema.ts`, with `ReportJobMessage`
+inferred from it. The consumer validates every body with `safeParse` and drops
+a message that does not match; a producer-side change to the message shape must
+update that schema.
+
 ## Environment variables
 
 Wired through `ConfigModule.forRoot({ isGlobal: true, validationSchema })` in
@@ -177,8 +184,11 @@ deletes it and `docker exec` fails with `No such container`.
 - Zod schemas live beside DTO types; infer types with `z.infer`.
 - Keep controllers thin; services own orchestration.
 - All job-state access goes through `ReportsRepository`.
-- Tasks 1 and 2 are implemented; do not rewrite them. Do not implement the
-  remaining `TODO: [Human]` block (worker) unless explicitly asked.
+- Tasks 1–3 are implemented; do not rewrite `createReportJob`,
+  `streamJobStatus` or `ReportWorkerService`.
+- Worker policy: delete an SQS message only after `processJob` resolves; a body
+  that fails Zod validation is dropped (logged); an infrastructure failure
+  before the job reaches a terminal state leaves the message for redelivery.
 - Tests: Vitest, Jest-compatible API. Unit tests use the real in-memory
   repository and a fake `SQS_CLIENT`; e2e overrides `SQS_CLIENT` too.
 

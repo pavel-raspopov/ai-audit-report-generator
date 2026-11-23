@@ -21,7 +21,7 @@ import {
   takeWhile,
 } from 'rxjs';
 import type { GenerateReportDto } from './dto/generate-report.dto.js';
-import type { ReportJobMessage } from './interfaces/report-job-message.interface.js';
+import type { ReportJobMessage } from './dto/report-job-message.schema.js';
 import {
   JobStatus,
   type AuditReportJob,

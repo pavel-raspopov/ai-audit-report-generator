@@ -255,14 +255,78 @@ Task 2 is signed off.
   SQS body, SSE snapshot then polls, 404 for an unknown id. The pipeline stops
   at the worker, as expected.
 
+## Session 2026-11-23 — Task 3 implementation (worker)
+
+### Implemented
+
+- [x] S3 config and provider: `REPORT_BUCKET` / `S3_PUBLIC_BASE_URL` in the
+  Zod validation schema, `.env.example`, `.env`, and the vitest e2e `env`
+  block (so e2e does not depend on a local `.env`). `s3Provider` exposes
+  `S3_CLIENT`; `forcePathStyle` is set only when a custom endpoint is used.
+- [x] `processJob`: skip a missing job and a terminal job (duplicate
+  delivery), `PROCESSING`, 3s mock PDF, `PutObjectCommand` for
+  `reports/<jobId>.pdf` with `application/pdf`, then `COMPLETED` with
+  `s3Url`. Failure marks `FAILED` with `WORKER_PROCESSING_FAILED` and is
+  swallowed.
+- [x] `s3Url`: `S3_PUBLIC_BASE_URL` (optional, read with `get`) or the AWS
+  virtual-hosted-style fallback `https://<bucket>.s3.<region>.amazonaws.com/<key>`.
+- [x] `pollQueue`: `@Interval(5_000)` plus `ReceiveMessageCommand` with
+  `MaxNumberOfMessages: 1` and `WaitTimeSeconds: 2`, an `isPolling` re-entry
+  guard, Zod-validated body, `DeleteMessageCommand` only after `processJob`
+  resolves, invalid bodies dropped, and the message left on the queue when
+  processing throws before the job reaches a terminal state.
+- [x] SQS message contract moved to `dto/report-job-message.schema.ts`
+  (Zod schema, `ReportJobMessage = z.infer<...>`); the old
+  `interfaces/report-job-message.interface.ts` is removed.
+- [x] Tests: 9 worker specs (happy path, AWS URL fallback, upload failure,
+  duplicate delivery, poll receive→put→delete order, delete after `FAILED`,
+  no delete when the job cannot be loaded, invalid body dropped).
+- [x] `.editorconfig` with `end_of_line = lf` (Prettier rejects CRLF and
+  `.gitattributes` pins `* -text`, so a CRLF file would be committed as-is).
+
+### Verification (2026-11-23)
+
+| Check | Result |
+| --- | --- |
+| `npm run build` | ✅ |
+| `npm run lint` | ✅ |
+| `npx tsc --noEmit` | ✅ |
+| `npm test` | ✅ 26 passed, 4 todo |
+| `npm run test:e2e` | ✅ 1 file, 5 passed |
+| `npx prettier --check` (touched files) | ✅ |
+
+### Notes
+
+- Vitest transpiles without typechecking: a broken build can sit behind a
+  green `npm test` (happened twice here). Run `npx tsc --noEmit` too.
+- `DeleteMessage` returns only `$metadata`: success is the promise resolving,
+  and every failure rejects, so there is no payload to inspect.
+- The worker spec takes ~18s because four tests await the 3s mock render.
+
+### Manual end-to-end (2026-11-23, LocalStack 3.8.1)
+
+- [x] Happy path: `POST /api/reports/generate` → 202 `PENDING`; SSE emitted
+  `PENDING → PROCESSING → COMPLETED` with
+  `s3Url=http://localhost:4566/reports-local/reports/<jobId>.pdf`, then the
+  server ended the stream. Queue drained to 0/0 and the object was in the
+  bucket (57 bytes, the mock PDF body).
+- [x] Failure path: bucket deleted, then a new job → `PROCESSING → FAILED`
+  with `errorReason: WORKER_PROCESSING_FAILED`; the app logged
+  `NoSuchBucket`, the message was deleted (queue 0/0), and no object appeared.
+- [x] Bucket recreated and the app stopped afterwards; LocalStack left running.
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
   event + disconnect cleanup). Signed off 2026-11-18.
 - [x] Optional: add an e2e SSE transport spec (`test/app.e2e-spec.ts`) —
   done 2026-11-20; no todos left in the e2e suite.
-- [ ] Task 3: implement `ReportWorkerService` (consume SQS, PROCESSING, mock
+- [x] Task 3: implement `ReportWorkerService` (consume SQS, PROCESSING, mock
   PDF, S3 `PutObjectCommand`, COMPLETED + `s3Url`, delete message, FAILED path).
+  Implemented 2026-11-23; manual LocalStack run passed the same day.
+- [x] Manual end-to-end on LocalStack: happy path and deliberate failure both
+  verified 2026-11-23 (see the session above).
+- [ ] One-line commit for Task 3 (13 modified files, 3 new).
 - [ ] Replace in-memory repository with real persistence.
 - [ ] Add auth/rate limiting and an idempotency strategy before exposing the API.
 - [ ] Triage `npm audit`.
