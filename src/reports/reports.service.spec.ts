@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { SendMessageCommand } from '@aws-sdk/client-sqs';
-import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ConflictException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -11,6 +15,10 @@ import {
   JobStatus,
   type AuditReportJob,
 } from './interfaces/report.interface.js';
+import {
+  InMemoryIdempotencyRepository,
+  IdempotencyRepository,
+} from './idempotency.repository.js';
 import { SQS_CLIENT } from './providers/sqs.provider.js';
 import {
   InMemoryReportsRepository,
@@ -61,6 +69,10 @@ describe('ReportsService', () => {
       providers: [
         ReportsService,
         { provide: ReportsRepository, useClass: InMemoryReportsRepository },
+        {
+          provide: IdempotencyRepository,
+          useClass: InMemoryIdempotencyRepository,
+        },
         { provide: SQS_CLIENT, useValue: fakeSqs },
         { provide: ConfigService, useValue: fakeConfig },
       ],
@@ -69,6 +81,7 @@ describe('ReportsService', () => {
     service = moduleRef.get(ReportsService);
     repository = moduleRef.get(ReportsRepository);
     await repository.clear();
+    await moduleRef.get(IdempotencyRepository).clear();
   });
 
   afterEach(async () => {
@@ -124,6 +137,51 @@ describe('ReportsService', () => {
     expect(failedJob).toBeDefined();
     expect(failedJob.status).toBe(JobStatus.FAILED);
     expect(failedJob.errorReason).toBe('SQS_ENQUEUE_FAILED');
+  });
+
+  describe('idempotency', () => {
+    it('replays the first job for a repeated key without publishing again', async () => {
+      const first = await service.createReportJob(validDto, 'key-1');
+      const second = await service.createReportJob(validDto, 'key-1');
+
+      expect(second.jobId).toBe(first.jobId);
+      expect(sent).toHaveLength(1);
+    });
+
+    it('rejects the same key with a different body', async () => {
+      await service.createReportJob(validDto, 'key-2');
+
+      await expect(
+        service.createReportJob(
+          {
+            ...validDto,
+            merchantId: '11111111-1111-4111-8111-111111111111',
+          },
+          'key-2',
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      expect(sent).toHaveLength(1);
+    });
+
+    it('releases the key when the first attempt fails, so a retry can proceed', async () => {
+      fakeSqs.send = async () => {
+        throw new Error('send failed');
+      };
+
+      await expect(
+        service.createReportJob(validDto, 'key-3'),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+      fakeSqs.send = async (command: SendMessageCommand) => {
+        sent.push(command);
+        return { MessageId: 'test', $metadata: {} };
+      };
+
+      const retried = await service.createReportJob(validDto, 'key-3');
+      expect(retried.status).toBe(JobStatus.PENDING);
+      expect(sent).toHaveLength(1);
+    });
   });
 
   describe('streamJobStatus', () => {

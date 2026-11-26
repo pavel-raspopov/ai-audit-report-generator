@@ -107,6 +107,28 @@
     fails validation is dropped (logged) because it cannot be attributed to a
     job; an infrastructure failure before `processJob` can mark the job
     terminal leaves the message on the queue for redelivery.
+16. **Auth (2026-11-26).** HS256 `JWT_SECRET` (min 32 chars), verified with
+    `JwtService.verifyAsync` plus optional `JWT_ISSUER` / `JWT_AUDIENCE`, and a
+    `reports:write` scope required. Tokens are **not** minted here: the caller's
+    identity provider issues them, and tests sign their own. The SSE route stays
+    unauthenticated because `EventSource` cannot send an Authorization header.
+17. **Rate limiting (2026-11-26).** `@nestjs/throttler` with a custom Redis
+    storage (`RedisThrottlerStorage`, sorted set scored by expiry) so counters
+    are shared across instances; `THROTTLE_STORAGE=memory` switches to the
+    built-in storage for tests. Limits come from `THROTTLE_LIMIT` /
+    `THROTTLE_TTL_SECONDS` (ttl is milliseconds in the library). Fixed-window
+    approximation: two racing requests can slightly overshoot, documented in
+    the class.
+18. **Idempotency (2026-11-26).** `Idempotency-Key` is claimed with a
+    conditional `PutItem` in `reports-idempotency` (PK `key`, TTL on
+    `expiresAt`), plus a SHA-256 of the meaningful body. Replay returns the
+    original job (same `jobId`, no second SQS message); same key + different
+    body → 409; claimed but unfinished → 409. A failed attempt `release`s the
+    key (REMOVE) so the client's retry can proceed.
+19. **PDF access (2026-11-26).** The bucket gets a public-read policy on
+    `reports/*`, so `s3Url` is a permanent unauthenticated link. Accepted for
+    this stage; presigned URLs at read time are the production alternative
+    (see Known gaps).
 
 ## Commands
 
@@ -148,15 +170,16 @@ If LocalStack fails to start, `docker exec` then reports
 `No such container: reports-localstack`. Omit `--rm` while troubleshooting and
 read `docker logs reports-localstack`.
 
-## Verification (last run: 2026-11-26, persistence in DynamoDB)
+## Verification (last run: 2026-11-26, auth + rate limit + idempotency)
 
 | Check | Result |
 | --- | --- |
 | `npm run build` | ✅ |
 | `npm run lint` | ✅ |
 | `npx tsc --noEmit` | ✅ |
-| `npm test` | ✅ 32 passed, 4 todo |
-| `npm run test:e2e` | ✅ 1 file, 5 passed (with LocalStack stopped — hermetic) |
+| `npm test` | ✅ 34 passed |
+| `npm run test:e2e` | ✅ 2 files, 10 passed (LocalStack and Redis stopped — hermetic) |
+| Manual run (2026-11-26, auth) | ✅ no token → 401, wrong scope → 401, replay → same jobId with one SQS message, 5 allowed then 429, public `s3Url` fetched with 200 without credentials |
 | Manual run (2026-11-26) | ✅ job created, app killed, restarted → job still there and completed; a second instance on another port read and completed the job created by the first; 2 objects in S3, 2 items in the table, queue drained |
 | Manual smoke (LocalStack 3.8.1, 2026-11-23) | ✅ happy path `PENDING → PROCESSING → COMPLETED` + `s3Url`; failure path `FAILED` + `WORKER_PROCESSING_FAILED` |
 | Manual smoke (LocalStack 3.8.1, 2026-11-20) | ✅ 202 + exact SQS body; SSE snapshot then 2s polls; 404 for unknown id |
@@ -174,7 +197,15 @@ read `docker logs reports-localstack`.
   the URL 403s for a client unless the bucket policy allows reads. A presigned
   URL with an expiry is the likely production answer; decide before exposing
   the link.
-- No auth, authorization, rate limiting, or idempotency key on the trigger.
+- `s3Url` is public and permanent: the bucket policy allows anonymous
+  `GetObject` on `reports/*`. No revocation, no per-user access. Decide before
+  real merchant data goes in (presigned URLs at read time are the alternative).
+- Nothing in this service mints JWTs, so there is no token issuance, rotation
+  or revocation story yet; HS256 means every verifier shares one secret.
+- The SSE route is unauthenticated by design; anyone with a jobId can watch it.
+- Rate-limit counters are a fixed window with a documented overshoot at the
+  boundary (no Lua script).
+- No throttle on the SSE route at all: a client can open many streams.
 - Job state is durable in DynamoDB, but `findAll` ignores `Scan` pagination
   (`LastEvaluatedKey`); fine at this size, wrong at scale.
 - LocalStack has no persistent volume here: recycling the container loses the

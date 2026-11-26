@@ -33,7 +33,13 @@ pipeline (SQS poll → mock PDF → S3 → COMPLETED).
 ```
 src/
   main.ts                         # /api prefix, Zod pipe, ConfigService PORT
-  app.module.ts                   # Config + EventEmitter + Schedule + Reports
+  app.module.ts                   # Config + JWT + Throttler + Reports
+  auth/
+    jwt-auth.guard.ts             # Bearer token + reports:write scope
+  common/
+    common.module.ts              # global providers (REDIS_CLIENT)
+    providers/redis.provider.ts   # REDIS_CLIENT token + ioredis factory
+    throttling/redis-throttler.storage.ts # Redis-backed counters
   reports/
     reports.module.ts
     reports.controller.ts         # POST generate (202), @Sse status
@@ -41,6 +47,8 @@ src/
     report-worker.service.ts      # @Interval poller, mock PDF, S3 upload
     reports.repository.ts         # abstract contract + in-memory impl (tests)
     dynamodb-reports.repository.ts # DynamoDB impl (runtime)
+    idempotency.repository.ts     # idempotency contract + in-memory impl
+    dynamodb-idempotency.repository.ts # DynamoDB idempotency keys
     providers/
       sqs.provider.ts             # SQS_CLIENT token + SQSClient factory
       s3.provider.ts              # S3_CLIENT token + S3Client factory
@@ -51,9 +59,10 @@ src/
       report-job-message.schema.ts # SQS message contract (Zod + inferred type)
     interfaces/
       report.interface.ts         # JobStatus, AuditReportJob, ReportJobPatch
-    *.spec.ts                     # unit tests (32 passed, 4 todo)
+    *.spec.ts                     # unit tests (34 passed)
 test/
-  app.e2e-spec.ts                 # 400 + 202 + SSE transport e2e (5 tests)
+  app.e2e-spec.ts                 # auth, idempotency, 202/400/404 + SSE (9 tests)
+  throttle.e2e-spec.ts            # 429 past the limit (1 test)
 ```
 
 ## API contracts
@@ -73,6 +82,16 @@ Body (validated by `generateReportSchema`, unknown keys rejected):
 ```
 
 - Success: **202 Accepted** + `AuditReportJob` with `status: "PENDING"`.
+- Auth: `Authorization: Bearer <jwt>` with the `reports:write` scope. Missing or
+  invalid token → **401**; a valid token without the scope → **401** too. The
+  token is verified against `JWT_SECRET` (HS256), plus `JWT_ISSUER` /
+  `JWT_AUDIENCE` when set, so a token minted for another service is rejected.
+- Rate limit: **429** past `THROTTLE_LIMIT` per `THROTTLE_TTL_SECONDS`, counted
+  in Redis (`THROTTLE_STORAGE=redis`) or in memory for tests.
+- Idempotency: optional `Idempotency-Key` header. The first request claims the
+  key atomically and its job is replayed for repeats (same `jobId`, no second
+  SQS message). The same key with a different body → **409**; a key whose first
+  request is still running → **409**. A failed first attempt releases the key.
 - Invalid body: **400**.
 - SQS enqueue failure: **503**, and the job is marked `FAILED` with
   `errorReason: "SQS_ENQUEUE_FAILED"`.
@@ -151,6 +170,13 @@ Wired through `ConfigModule.forRoot({ isGlobal: true, validationSchema })` in
 | `REPORT_BUCKET` | S3 bucket for generated PDFs |
 | `S3_PUBLIC_BASE_URL` | Optional CDN/base URL used to build `s3Url` |
 | `REPORT_TABLE_NAME` | DynamoDB table holding job state (required) |
+| `IDEMPOTENCY_TABLE_NAME` | DynamoDB table for idempotency keys (required) |
+| `JWT_SECRET` | HS256 secret used to verify access tokens (min 32 chars) |
+| `JWT_ISSUER` | Optional: reject tokens issued by anyone else |
+| `JWT_AUDIENCE` | Optional: reject tokens minted for another API |
+| `REDIS_URL` | Redis used for rate-limit counters |
+| `THROTTLE_STORAGE` | `redis` (default) or `memory` (tests) |
+| `THROTTLE_LIMIT` / `THROTTLE_TTL_SECONDS` | Requests per window for the trigger |
 
 Use the default AWS credential chain (env, profile, IAM role); do not hardcode
 keys. For LocalStack, use dummy `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
@@ -161,18 +187,25 @@ Pin LocalStack **3.8.1**. The 2026.x `latest` image requires a
 `LOCALSTACK_AUTH_TOKEN` and exits with code 55 otherwise.
 
 ```bash
-# Container + queue + bucket + table, idempotent and safe to re-run:
-bash scripts/localstack-init.sh
+# Everything local dev needs (LocalStack resources + Redis), idempotent:
+bash scripts/dev-infra.sh
+
+# Or just one of them:
+bash scripts/localstack-init.sh   # queue, buckets, tables, bucket policy
+bash scripts/redis-start.sh       # Redis for the rate limiter
 ```
 
-It starts `reports-localstack` (`localstack/localstack:3.8.1`, port 4566) and
-creates the SQS queue, the S3 bucket and the DynamoDB table used here; the
-names can be overridden with `REPORT_QUEUE_NAME` / `REPORT_BUCKET` /
-`REPORT_TABLE_NAME`.
+`localstack-init.sh` starts `reports-localstack`
+(`localstack/localstack:3.8.1`, port 4566) and creates the SQS queue, the S3
+bucket, the `reports-jobs` and `reports-idempotency` tables (the latter with
+DynamoDB TTL on `expiresAt`), and a **public-read bucket policy** on
+`reports/*` so `s3Url` works without presigning. Names can be overridden with
+`REPORT_QUEUE_NAME` / `REPORT_BUCKET` / `REPORT_TABLE_NAME` /
+`IDEMPOTENCY_TABLE_NAME`.
 
 Everything is stateful inside the container but **not persisted to a volume**:
-`docker stop`/`start` loses the queue, bucket and table. Re-run the script
-whenever the container is recycled.
+`docker stop`/`start` loses the queue, buckets, tables and policy. Re-run the
+script whenever the container is recycled.
 
 Use:
 
@@ -200,6 +233,13 @@ deletes it and `docker exec` fails with `No such container`.
 - Worker policy: delete an SQS message only after `processJob` resolves; a body
   that fails Zod validation is dropped (logged); an infrastructure failure
   before the job reaches a terminal state leaves the message for redelivery.
+- Auth: every write route carries `JwtAuthGuard`; the required scope lives in
+  one constant (`REQUIRED_SCOPE`). The SSE route is deliberately open: the
+  browser's `EventSource` cannot send an Authorization header.
+- Rate limit: the guard is per route via `@UseGuards(ThrottlerGuard, ...)`; the
+  limits come from config, counters from Redis (memory in tests).
+- Idempotency keys are claimed with a conditional write, never read-then-write,
+  and released when the first attempt fails.
 - Tests: Vitest, Jest-compatible API. Unit tests use the real in-memory
   repository and fake `SQS_CLIENT` / `S3_CLIENT` / `DYNAMODB_CLIENT` values;
   the e2e suite overrides `SQS_CLIENT` and the repository provider, so it never

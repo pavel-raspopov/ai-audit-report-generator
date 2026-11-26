@@ -146,6 +146,15 @@ npm run format
   read or write job state around it.
 - Do not run both SQS consumption strategies (`sqs-consumer` and the
   `@Interval` poller). Pick one when implementing.
+- Auth: write routes carry `JwtAuthGuard` and the `reports:write` scope. Do not
+  weaken the guard, drop the scope check, or make the SSE route authenticated
+  without solving `EventSource`'s inability to send headers (token in the query
+  string is a decision, not a quick fix).
+- Rate limiting: limits live in config, never hardcoded, and the storage is
+  chosen by `THROTTLE_STORAGE` so tests stay hermetic. New write routes get the
+  guard too.
+- Idempotency: claim keys with a conditional write and release them on failure.
+  Never read-then-write; that reopens the duplicate-job bug.
 - Update `PROGRESS.md` (task state) and `MEMORY.md` (decisions) after
   non-trivial work.
 - Do not overwrite the harness `AGENTS.md` with generated Nest content.

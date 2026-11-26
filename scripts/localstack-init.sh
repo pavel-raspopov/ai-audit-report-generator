@@ -50,4 +50,33 @@ if ! lsl dynamodb describe-table --table-name "$TABLE" >/dev/null 2>&1; then
 fi
 echo "table   $TABLE"
 
+IDEMPOTENCY_TABLE="${IDEMPOTENCY_TABLE_NAME:-reports-idempotency}"
+if ! lsl dynamodb describe-table --table-name "$IDEMPOTENCY_TABLE" >/dev/null 2>&1; then
+  lsl dynamodb create-table \
+    --table-name "$IDEMPOTENCY_TABLE" \
+    --attribute-definitions AttributeName=key,AttributeType=S \
+    --key-schema AttributeName=key,KeyType=HASH \
+    --billing-mode PAY_PER_REQUEST >/dev/null
+  # DynamoDB TTL removes finished idempotency keys on its own.
+  lsl dynamodb update-time-to-live \
+    --table-name "$IDEMPOTENCY_TABLE" \
+    --time-to-live-specification 'Enabled=true,AttributeName=expiresAt' >/dev/null
+fi
+echo "table   $IDEMPOTENCY_TABLE"
+
+# Public read on generated reports: deliberate for this stage, so s3Url works
+# without presigning. Anyone with the URL can read the PDF forever — see
+# MEMORY.md before exposing this anywhere real.
+lsl s3api put-bucket-policy --bucket "$BUCKET" --policy "{
+  \"Version\": \"2012-10-17\",
+  \"Statement\": [{
+    \"Sid\": \"PublicReadReports\",
+    \"Effect\": \"Allow\",
+    \"Principal\": \"*\",
+    \"Action\": \"s3:GetObject\",
+    \"Resource\": \"arn:aws:s3:::$BUCKET/reports/*\"
+  }]
+}" >/dev/null
+echo "policy  $BUCKET/reports/* public read"
+
 echo "LocalStack is ready."

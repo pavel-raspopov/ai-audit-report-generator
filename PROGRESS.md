@@ -356,6 +356,47 @@ Task 2 is signed off.
   until the three `create` commands were re-run.
 - `findAll` ignores `Scan` pagination; acceptable at this size, documented.
 
+## Session 2026-11-26 — auth, rate limiting, idempotency
+
+### Implemented
+
+- [x] `JwtAuthGuard` (HS256 `JWT_SECRET`, optional issuer/audience) with a
+  `reports:write` scope; applied to `POST /api/reports/generate` only.
+- [x] `@nestjs/throttler` with `RedisThrottlerStorage` (sorted set per key,
+  scored by expiry) behind `THROTTLE_STORAGE=redis|memory`; guard on the POST
+  route, `@SkipThrottle()` on the SSE route.
+- [x] `IdempotencyRepository` (abstract + in-memory) and
+  `DynamoDbIdempotencyRepository`: conditional `PutItem` claim, SHA-256 of the
+  meaningful body, `complete()` after enqueue, `release()` on failure, 409 for a
+  different body or an unfinished claim, replay returns the original job.
+- [x] Public-read bucket policy on `reports/*` in `scripts/localstack-init.sh`,
+  plus the `reports-idempotency` table with TTL; `scripts/dev-infra.sh` and
+  `scripts/redis-start.sh`.
+- [x] Removed `reports.controller.spec.ts`: it only held `it.todo`s that the
+  e2e suite covers, and it could no longer build without the throttler module.
+- [x] Tests: 3 idempotency unit specs, 4 e2e auth/idempotency specs, and
+  `test/throttle.e2e-spec.ts` (own app instance so counters do not leak).
+
+### Verification (2026-11-26)
+
+| Check | Result |
+| --- | --- |
+| `npm run build` / `tsc --noEmit` / `lint` / prettier | ✅ |
+| `npm test` | ✅ 34 passed (no todos left) |
+| `npm run test:e2e` | ✅ 2 files, 10 passed |
+| Manual: no token / wrong scope | ✅ 401, 401 |
+| Manual: same `Idempotency-Key` twice | ✅ same `jobId`, one SQS message |
+| Manual: 11th request in the window | ✅ 429 (Redis counters present) |
+| Manual: `s3Url` without credentials | ✅ 200, 57 bytes |
+
+### Notes
+
+- Tests sign their own JWTs; the service never mints tokens.
+- `THROTTLE_STORAGE=memory` in `vitest.config.e2e.ts` is what keeps the e2e
+  suite from needing Redis.
+- Removed `reports.controller.spec.ts` rather than wiring Throttler + Jwt
+  modules into a spec that only asserted "is defined".
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
@@ -372,6 +413,7 @@ Task 2 is signed off.
 - [x] Replace in-memory repository with real persistence — DynamoDB
   (`reports-jobs`), 2026-11-26. Verified across a restart and across two
   processes.
-- [ ] Add auth/rate limiting and an idempotency strategy before exposing the API.
+- [x] Add auth/rate limiting and an idempotency strategy before exposing the API —
+  JWT + `reports:write`, Redis-countered throttle, `Idempotency-Key`, 2026-11-26.
 - [ ] Triage `npm audit`.
 - [x] `git init` + first commit (Task 1 snapshot).

@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { SendMessageCommand } from '@aws-sdk/client-sqs';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import {
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -22,6 +23,7 @@ import {
 } from 'rxjs';
 import type { GenerateReportDto } from './dto/generate-report.dto.js';
 import type { ReportJobMessage } from './dto/report-job-message.schema.js';
+import { IdempotencyRepository } from './idempotency.repository.js';
 import {
   JobStatus,
   type AuditReportJob,
@@ -37,15 +39,65 @@ export class ReportsService {
     @Inject(SQS_CLIENT) private readonly sqsClient: SQSClient,
     private readonly config: ConfigService,
     private readonly reportsRepository: ReportsRepository,
+    private readonly idempotency: IdempotencyRepository,
   ) {}
 
   /**
    * Creates a PENDING report job and publishes it to SQS.
    *
-   * Persists before publishing so the worker can load the job by id.
-   * If publishing fails, marks the job FAILED and returns HTTP 503.
+   * With an `Idempotency-Key`, the key is claimed atomically first: a replay
+   * returns the job the first request produced, and the same key with a
+   * different body is a 409 instead of a second job.
    */
-  async createReportJob(dto: GenerateReportDto): Promise<AuditReportJob> {
+  async createReportJob(
+    dto: GenerateReportDto,
+    idempotencyKey?: string,
+  ): Promise<AuditReportJob> {
+    if (idempotencyKey === undefined) {
+      return this.createJobAndPublish(dto);
+    }
+
+    const claim = await this.idempotency.begin(
+      idempotencyKey,
+      hashRequest(dto),
+    );
+
+    if (claim.status === 'conflict') {
+      throw new ConflictException(
+        claim.reason === 'different-payload'
+          ? 'Idempotency-Key was already used with a different request body'
+          : 'A request with this Idempotency-Key is still in progress',
+      );
+    }
+
+    if (claim.status === 'replay') {
+      const existing = await this.reportsRepository.findById(claim.jobId);
+      if (existing !== null) {
+        return existing;
+      }
+
+      // The key claims a job the store does not have: treat it as in flight
+      // rather than inventing a second job for the same key.
+      throw new ConflictException(
+        'A request with this Idempotency-Key is still in progress',
+      );
+    }
+
+    try {
+      const job = await this.createJobAndPublish(dto);
+      await this.idempotency.complete(idempotencyKey, job.jobId);
+      return job;
+    } catch (error) {
+      // Release the claim so the client's retry is not answered with 409
+      // forever because the first attempt failed.
+      await this.idempotency.release(idempotencyKey).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async createJobAndPublish(
+    dto: GenerateReportDto,
+  ): Promise<AuditReportJob> {
     const now = new Date().toISOString();
     const job: AuditReportJob = {
       jobId: randomUUID(),
@@ -129,4 +181,16 @@ export class ReportsService {
   async getJob(jobId: string): Promise<AuditReportJob | null> {
     return this.reportsRepository.findById(jobId);
   }
+}
+
+/** Stable hash of the parts of the request that change the job's meaning. */
+function hashRequest(dto: GenerateReportDto): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        merchantId: dto.merchantId,
+        dateRange: { from: dto.dateRange.from, to: dto.dateRange.to },
+      }),
+    )
+    .digest('hex');
 }

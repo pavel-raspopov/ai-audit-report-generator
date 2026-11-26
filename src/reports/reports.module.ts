@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { DynamoDbIdempotencyRepository } from './dynamodb-idempotency.repository.js';
 import { DynamoDbReportsRepository } from './dynamodb-reports.repository.js';
+import { IdempotencyRepository } from './idempotency.repository.js';
 import { ReportWorkerService } from './report-worker.service.js';
 import { ReportsController } from './reports.controller.js';
 import { ReportsRepository } from './reports.repository.js';
@@ -13,6 +15,10 @@ import { sqsProvider } from './providers/sqs.provider.js';
   providers: [
     ReportsService,
     { provide: ReportsRepository, useClass: DynamoDbReportsRepository },
+    {
+      provide: IdempotencyRepository,
+      useClass: DynamoDbIdempotencyRepository,
+    },
     ReportWorkerService,
     sqsProvider,
     s3Provider,

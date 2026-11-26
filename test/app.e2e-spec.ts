@@ -1,6 +1,7 @@
 import type { SendMessageCommand } from '@aws-sdk/client-sqs';
 import { StandardSchemaValidationPipe } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
 import type { Server } from 'node:http';
@@ -8,12 +9,18 @@ import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
+import {
+  InMemoryIdempotencyRepository,
+  IdempotencyRepository,
+} from './../src/reports/idempotency.repository.js';
 import { JobStatus } from './../src/reports/interfaces/report.interface.js';
 import { SQS_CLIENT } from './../src/reports/providers/sqs.provider.js';
 import {
   InMemoryReportsRepository,
   ReportsRepository,
 } from './../src/reports/reports.repository.js';
+
+const JWT_SECRET = 'e2e-only-secret-that-is-at-least-32-chars';
 
 const payload = {
   merchantId: '550e8400-e29b-41d4-a716-446655440000',
@@ -120,6 +127,7 @@ async function openSse(url: string): Promise<SseStream> {
 describe('Reports (e2e)', () => {
   let app: INestApplication<App>;
   let baseUrl: string;
+  let token: string;
   const sent: SendMessageCommand[] = [];
 
   const fakeSqs = {
@@ -129,21 +137,32 @@ describe('Reports (e2e)', () => {
     },
   };
 
+  const bearer = () => `Bearer ${token}`;
+
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(SQS_CLIENT)
       .useValue(fakeSqs)
-      // The e2e suite never needs LocalStack: keep job state in memory.
+      // The e2e suite never needs LocalStack: keep state in memory.
       .overrideProvider(ReportsRepository)
       .useClass(InMemoryReportsRepository)
+      .overrideProvider(IdempotencyRepository)
+      .useClass(InMemoryIdempotencyRepository)
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false });
     app.setGlobalPrefix('api');
     app.useGlobalPipes(new StandardSchemaValidationPipe());
     await app.init();
+
+    token = await app
+      .get(JwtService)
+      .signAsync(
+        { sub: 'merchant-1', scope: 'reports:write' },
+        { secret: JWT_SECRET },
+      );
 
     // SSE tests need a real socket: supertest buffers the whole response.
     await app.listen(0, '127.0.0.1');
@@ -156,15 +175,39 @@ describe('Reports (e2e)', () => {
   beforeEach(async () => {
     sent.length = 0;
     await app.get(ReportsRepository).clear();
+    await app.get(IdempotencyRepository).clear();
   });
 
   afterAll(async () => {
     await app.close();
   });
 
+  it('POST /api/reports/generate answers 401 without a token', () => {
+    return request(app.getHttpServer())
+      .post('/api/reports/generate')
+      .send(payload)
+      .expect(401);
+  });
+
+  it('POST /api/reports/generate answers 401 for a token without the scope', async () => {
+    const weakToken = await app
+      .get(JwtService)
+      .signAsync(
+        { sub: 'merchant-1', scope: 'reports:read' },
+        { secret: JWT_SECRET },
+      );
+
+    return request(app.getHttpServer())
+      .post('/api/reports/generate')
+      .set('authorization', `Bearer ${weakToken}`)
+      .send(payload)
+      .expect(401);
+  });
+
   it('POST /api/reports/generate rejects an invalid body with 400', () => {
     return request(app.getHttpServer())
       .post('/api/reports/generate')
+      .set('authorization', bearer())
       .send({ merchantId: 'not-a-uuid' })
       .expect(400);
   });
@@ -172,6 +215,7 @@ describe('Reports (e2e)', () => {
   it('POST /api/reports/generate returns 202 and enqueues a job', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/reports/generate')
+      .set('authorization', bearer())
       .send(payload)
       .expect(202);
 
@@ -187,9 +231,53 @@ describe('Reports (e2e)', () => {
     });
   });
 
+  it('POST /api/reports/generate replays an Idempotency-Key instead of creating a job', async () => {
+    const first = await request(app.getHttpServer())
+      .post('/api/reports/generate')
+      .set('authorization', bearer())
+      .set('idempotency-key', 'retry-123')
+      .send(payload)
+      .expect(202);
+
+    const second = await request(app.getHttpServer())
+      .post('/api/reports/generate')
+      .set('authorization', bearer())
+      .set('idempotency-key', 'retry-123')
+      .send(payload)
+      .expect(202);
+
+    expect(second.body.jobId).toBe(first.body.jobId);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('POST /api/reports/generate rejects the same key with a different body', async () => {
+    await request(app.getHttpServer())
+      .post('/api/reports/generate')
+      .set('authorization', bearer())
+      .set('idempotency-key', 'retry-456')
+      .send(payload)
+      .expect(202);
+
+    await request(app.getHttpServer())
+      .post('/api/reports/generate')
+      .set('authorization', bearer())
+      .set('idempotency-key', 'retry-456')
+      .send({
+        ...payload,
+        dateRange: {
+          from: '2026-10-01T00:00:00.000Z',
+          to: '2026-10-02T00:00:00.000Z',
+        },
+      })
+      .expect(409);
+
+    expect(sent).toHaveLength(1);
+  });
+
   it('GET /api/reports/:jobId/status streams status over SSE', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/reports/generate')
+      .set('authorization', bearer())
       .send(payload)
       .expect(202);
     const jobId = response.body.jobId as string;
@@ -231,6 +319,7 @@ describe('Reports (e2e)', () => {
   it('GET /api/reports/:jobId/status sends FAILED as a normal terminal event', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/reports/generate')
+      .set('authorization', bearer())
       .send(payload)
       .expect(202);
     const jobId = response.body.jobId as string;
