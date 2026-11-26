@@ -12,7 +12,10 @@ import {
   type AuditReportJob,
 } from './interfaces/report.interface.js';
 import { SQS_CLIENT } from './providers/sqs.provider.js';
-import { ReportsRepository } from './reports.repository.js';
+import {
+  InMemoryReportsRepository,
+  ReportsRepository,
+} from './reports.repository.js';
 import { ReportsService } from './reports.service.js';
 
 const isValidIsoTimestamp = (value: string) =>
@@ -57,7 +60,7 @@ describe('ReportsService', () => {
     moduleRef = await Test.createTestingModule({
       providers: [
         ReportsService,
-        ReportsRepository,
+        { provide: ReportsRepository, useClass: InMemoryReportsRepository },
         { provide: SQS_CLIENT, useValue: fakeSqs },
         { provide: ConfigService, useValue: fakeConfig },
       ],

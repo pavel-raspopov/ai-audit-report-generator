@@ -141,8 +141,9 @@ npm run format
   logic for practice: treat it as reviewable code, not scaffolding.
 - Do not add AWS SDK calls, database drivers, PDF renderers, or RxJS stream
   logic beyond the existing Task 1 SQS producer as "helpful" extras.
-- Keep job-state access behind `ReportsRepository`; it is currently an
-  in-memory mock and will be replaced.
+- Keep job-state access behind `ReportsRepository` (abstract): the DynamoDB
+  implementation is the runtime one, the in-memory one is for tests. Never
+  read or write job state around it.
 - Do not run both SQS consumption strategies (`sqs-consumer` and the
   `@Interval` poller). Pick one when implementing.
 - Update `PROGRESS.md` (task state) and `MEMORY.md` (decisions) after

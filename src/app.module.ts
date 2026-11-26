@@ -16,6 +16,7 @@ import { ReportsModule } from './reports/reports.module.js';
         AWS_ENDPOINT_URL: z.url().optional(),
         REPORT_BUCKET: z.string().min(1),
         S3_PUBLIC_BASE_URL: z.url().optional(),
+        REPORT_TABLE_NAME: z.string().min(1),
       }),
     }),
     // Used by the worker if you choose the EventEmitter2 SSE strategy.

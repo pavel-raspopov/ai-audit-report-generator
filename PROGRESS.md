@@ -315,6 +315,47 @@ Task 2 is signed off.
   `NoSuchBucket`, the message was deleted (queue 0/0), and no object appeared.
 - [x] Bucket recreated and the app stopped afterwards; LocalStack left running.
 
+## Session 2026-11-26 — real persistence (DynamoDB)
+
+### Implemented
+
+- [x] Config: `REPORT_TABLE_NAME` required (Zod schema, `.env.example`,
+  `.env`, e2e `env:` block); table `reports-jobs`, key `jobId`, on LocalStack.
+- [x] `ReportsRepository` is an abstract class; `InMemoryReportsRepository`
+  keeps the old `Map` behaviour for tests; `DynamoDbReportsRepository` is the
+  runtime implementation provided in `ReportsModule`.
+- [x] `dynamodb.provider.ts` (`DYNAMODB_CLIENT`), endpoint only for LocalStack.
+- [x] DynamoDB mapping: scalars as `S`, `dateRange` as `M`, optional fields
+  written only when set (DynamoDB rejects `undefined`). `save` = `PutItem`,
+  `findById` = `GetItem` with `ConsistentRead`, `findAll` = `Scan`,
+  `updateStatus` = `UpdateItem` with `SET` built from the patch,
+  `attribute_exists(jobId)` condition, `ReturnValues: 'ALL_NEW'`, and
+  `ConditionalCheckFailedException` mapped to `null`.
+- [x] `clear()` collects keys across pages first, then deletes in batches of
+  25 — deleting while paginating would skip items.
+- [x] `@aws-sdk/client-dynamodb` added.
+- [x] Contract spec (6 tests) with a command-recording fake client; e2e
+  overrides `ReportsRepository` with the in-memory implementation, so the
+  suite passes with LocalStack stopped.
+
+### Verification (2026-11-26)
+
+| Check | Result |
+| --- | --- |
+| `npm run build` / `tsc --noEmit` / `lint` / prettier | ✅ |
+| `npm test` | ✅ 32 passed, 4 todo |
+| `npm run test:e2e` | ✅ 5 passed **with LocalStack stopped** |
+| Manual: kill app after POST, restart | ✅ job survived and completed |
+| Manual: two instances on :3000 and :3001 | ✅ job created on :3000, streamed and completed via :3001 |
+| LocalStack objects | ✅ 2 items in `reports-jobs`, 2 PDFs in `reports-local`, queue 0 |
+
+### Notes
+
+- LocalStack without a volume forgets the queue, bucket and table on container
+  recycle; the first manual attempt failed with `ResourceNotFoundException`
+  until the three `create` commands were re-run.
+- `findAll` ignores `Scan` pagination; acceptable at this size, documented.
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
@@ -326,8 +367,11 @@ Task 2 is signed off.
   Implemented 2026-11-23; manual LocalStack run passed the same day.
 - [x] Manual end-to-end on LocalStack: happy path and deliberate failure both
   verified 2026-11-23 (see the session above).
-- [ ] One-line commit for Task 3 (13 modified files, 3 new).
-- [ ] Replace in-memory repository with real persistence.
+- [x] One-line commit for Task 3 — `fb1a450`
+  `feat(reports): complete task 3 report worker`, 2026-11-23.
+- [x] Replace in-memory repository with real persistence — DynamoDB
+  (`reports-jobs`), 2026-11-26. Verified across a restart and across two
+  processes.
 - [ ] Add auth/rate limiting and an idempotency strategy before exposing the API.
 - [ ] Triage `npm audit`.
 - [x] `git init` + first commit (Task 1 snapshot).

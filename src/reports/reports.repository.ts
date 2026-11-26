@@ -5,18 +5,37 @@ import type {
 } from './interfaces/report.interface.js';
 
 /**
+ * Storage contract for job state.
+ *
+ * All reads and writes of `AuditReportJob` go through this class, so the
+ * service and the worker never know which store is behind it:
+ * `DynamoDbReportsRepository` at runtime, `InMemoryReportsRepository` in tests.
+ */
+export abstract class ReportsRepository {
+  abstract save(job: AuditReportJob): Promise<AuditReportJob>;
+
+  abstract findById(jobId: string): Promise<AuditReportJob | null>;
+
+  abstract findAll(): Promise<AuditReportJob[]>;
+
+  abstract updateStatus(
+    jobId: string,
+    patch: ReportJobPatch,
+  ): Promise<AuditReportJob | null>;
+
+  /** Test helper: empties the store between tests. */
+  abstract clear(): Promise<void>;
+}
+
+/**
  * Mock persistence layer backed by an in-memory Map.
  *
- * This exists so the API, worker and SSE endpoint can share job state while
- * the business logic is being written. It is NOT production storage: state is
- * lost on restart and is not shared between processes.
- *
- * TODO: [Human] Replace this with a real repository (TypeORM, Prisma,
- * DynamoDB, etc.) and keep the same method signatures so services do not
- * change. All reads/writes of job state should go through this class.
+ * Used only by tests (unit specs and the e2e suite, which override the
+ * repository provider). It is NOT storage: state is lost on restart and is not
+ * shared between processes.
  */
 @Injectable()
-export class ReportsRepository {
+export class InMemoryReportsRepository extends ReportsRepository {
   private readonly jobs = new Map<string, AuditReportJob>();
 
   async save(job: AuditReportJob): Promise<AuditReportJob> {
@@ -50,7 +69,6 @@ export class ReportsRepository {
     return updated;
   }
 
-  /** Test helper. TODO: [Human] Remove when real persistence lands. */
   async clear(): Promise<void> {
     this.jobs.clear();
   }

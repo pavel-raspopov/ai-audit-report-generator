@@ -10,7 +10,10 @@ import type { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
 import { JobStatus } from './../src/reports/interfaces/report.interface.js';
 import { SQS_CLIENT } from './../src/reports/providers/sqs.provider.js';
-import { ReportsRepository } from './../src/reports/reports.repository.js';
+import {
+  InMemoryReportsRepository,
+  ReportsRepository,
+} from './../src/reports/reports.repository.js';
 
 const payload = {
   merchantId: '550e8400-e29b-41d4-a716-446655440000',
@@ -132,6 +135,9 @@ describe('Reports (e2e)', () => {
     })
       .overrideProvider(SQS_CLIENT)
       .useValue(fakeSqs)
+      // The e2e suite never needs LocalStack: keep job state in memory.
+      .overrideProvider(ReportsRepository)
+      .useClass(InMemoryReportsRepository)
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false });

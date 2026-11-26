@@ -39,17 +39,19 @@ src/
     reports.controller.ts         # POST generate (202), @Sse status
     reports.service.ts            # trigger + SSE status stream implemented
     report-worker.service.ts      # @Interval poller, mock PDF, S3 upload
-    reports.repository.ts         # in-memory mock DB
+    reports.repository.ts         # abstract contract + in-memory impl (tests)
+    dynamodb-reports.repository.ts # DynamoDB impl (runtime)
     providers/
       sqs.provider.ts             # SQS_CLIENT token + SQSClient factory
       s3.provider.ts              # S3_CLIENT token + S3Client factory
+      dynamodb.provider.ts        # DYNAMODB_CLIENT token + DynamoDBClient
     dto/
       generate-report.dto.ts      # Zod schema + inferred type
       generate-report.dto.spec.ts # real validation tests
       report-job-message.schema.ts # SQS message contract (Zod + inferred type)
     interfaces/
       report.interface.ts         # JobStatus, AuditReportJob, ReportJobPatch
-    *.spec.ts                     # unit tests (26 passed, 4 todo)
+    *.spec.ts                     # unit tests (32 passed, 4 todo)
 test/
   app.e2e-spec.ts                 # 400 + 202 + SSE transport e2e (5 tests)
 ```
@@ -146,23 +148,31 @@ Wired through `ConfigModule.forRoot({ isGlobal: true, validationSchema })` in
 | `AWS_REGION` | AWS SDK region (default `us-east-1`) |
 | `REPORT_QUEUE_URL` | SQS queue URL (required) |
 | `AWS_ENDPOINT_URL` | Optional custom endpoint for LocalStack |
-| `REPORT_BUCKET` | Future: S3 bucket for generated PDFs |
-| `S3_PUBLIC_BASE_URL` | Future: optional CDN/base URL |
+| `REPORT_BUCKET` | S3 bucket for generated PDFs |
+| `S3_PUBLIC_BASE_URL` | Optional CDN/base URL used to build `s3Url` |
+| `REPORT_TABLE_NAME` | DynamoDB table holding job state (required) |
 
 Use the default AWS credential chain (env, profile, IAM role); do not hardcode
 keys. For LocalStack, use dummy `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 
-## Local SQS
+## Local SQS, S3 and DynamoDB
 
 Pin LocalStack **3.8.1**. The 2026.x `latest` image requires a
 `LOCALSTACK_AUTH_TOKEN` and exits with code 55 otherwise.
 
 ```bash
-docker run -d --name reports-localstack -p 4566:4566 \
-  localstack/localstack:3.8.1
-
-docker exec reports-localstack awslocal sqs create-queue --queue-name reports
+# Container + queue + bucket + table, idempotent and safe to re-run:
+bash scripts/localstack-init.sh
 ```
+
+It starts `reports-localstack` (`localstack/localstack:3.8.1`, port 4566) and
+creates the SQS queue, the S3 bucket and the DynamoDB table used here; the
+names can be overridden with `REPORT_QUEUE_NAME` / `REPORT_BUCKET` /
+`REPORT_TABLE_NAME`.
+
+Everything is stateful inside the container but **not persisted to a volume**:
+`docker stop`/`start` loses the queue, bucket and table. Re-run the script
+whenever the container is recycled.
 
 Use:
 
@@ -183,14 +193,17 @@ deletes it and `docker exec` fails with `No such container`.
 - Type-only imports for types (`import type`).
 - Zod schemas live beside DTO types; infer types with `z.infer`.
 - Keep controllers thin; services own orchestration.
-- All job-state access goes through `ReportsRepository`.
+- All job-state access goes through `ReportsRepository` (abstract class):
+  `DynamoDbReportsRepository` at runtime, `InMemoryReportsRepository` in tests.
 - Tasks 1–3 are implemented; do not rewrite `createReportJob`,
   `streamJobStatus` or `ReportWorkerService`.
 - Worker policy: delete an SQS message only after `processJob` resolves; a body
   that fails Zod validation is dropped (logged); an infrastructure failure
   before the job reaches a terminal state leaves the message for redelivery.
 - Tests: Vitest, Jest-compatible API. Unit tests use the real in-memory
-  repository and a fake `SQS_CLIENT`; e2e overrides `SQS_CLIENT` too.
+  repository and fake `SQS_CLIENT` / `S3_CLIENT` / `DYNAMODB_CLIENT` values;
+  the e2e suite overrides `SQS_CLIENT` and the repository provider, so it never
+  needs LocalStack.
 
 ## Tooling available
 

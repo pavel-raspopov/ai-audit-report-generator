@@ -40,7 +40,7 @@
 | Lint/format | oxlint 1.58 + Prettier 3 |
 | Validation | Zod 4.6.7 + Nest 12 `StandardSchemaValidationPipe` |
 | Config | `@nestjs/config` 12.1.1 + Zod `validationSchema` |
-| Queue/Storage | `@aws-sdk/client-sqs`, `@aws-sdk/client-s3` (v3) |
+| Queue/Storage | `@aws-sdk/client-sqs`, `@aws-sdk/client-s3`, `@aws-sdk/client-dynamodb` (v3) |
 | Scheduling | `@nestjs/schedule` 12.0.3 |
 | Events | `@nestjs/event-emitter` 12.0.2 |
 | IDs | `node:crypto.randomUUID()` (UUID v4); `uuid` 14 is dev-only |
@@ -55,13 +55,16 @@
 3. **Zod-first validation.** Use `@Body({ schema })`; do **not** add
    `class-validator` / `class-transformer` / `ValidationPipe`. The global
    `StandardSchemaValidationPipe` is registered in `src/main.ts`.
-4. **Mock persistence only.** `ReportsRepository` is an in-memory `Map`.
-   Replace it behind the same interface; no DB driver was added. State is
-   per-process, so a separate worker process will not see API-created jobs.
-5. **Tasks 1 and 2 are implemented; Task 3 is not.** `createReportJob` and
-   `streamJobStatus` are done and tested. Do not rewrite them.
-   `ReportWorkerService` still contains `TODO: [Human]` blocks; do not
-   implement it unless explicitly asked.
+4. **Persistence (2026-11-26).** `ReportsRepository` is an abstract class:
+   `DynamoDbReportsRepository` at runtime, `InMemoryReportsRepository` in tests
+   (the e2e suite overrides the provider). One item per job keyed by `jobId`,
+   table from `REPORT_TABLE_NAME`. `updateStatus` is a conditional
+   `UpdateItem` (`attribute_exists(jobId)`, `ReturnValues: 'ALL_NEW'`,
+   `updatedAt` bumped inside the repository) — that condition is the hook for a
+   future claim/lease. It replaced the in-memory `Map` without changing the
+   interface.
+5. **Tasks 1–3 are implemented.** `createReportJob`, `streamJobStatus` and
+   `ReportWorkerService` are done and tested. Do not rewrite them.
 6. **One worker strategy.** `ReportWorkerService` has an `@Interval` stub.
    The human must choose either `sqs-consumer` or scheduled long-polling, not
    both. `@nestjs/schedule` is already wired in `AppModule`.
@@ -119,35 +122,44 @@ npm run format      # Prettier
 ## Local SQS (LocalStack)
 
 ```bash
-# Pin 3.8.1. The 2026.x "latest" image requires a LOCALSTACK_AUTH_TOKEN
-# and exits with code 55 ("License activation failed") without one.
-docker run -d --name reports-localstack -p 4566:4566 \
-  localstack/localstack:3.8.1
-
-docker exec reports-localstack awslocal sqs create-queue --queue-name reports
-# → http://sqs.us-east-1.localhost.localstack.cloud:4566/000000000000/reports
+# Container + queue + bucket + table, idempotent and safe to re-run.
+bash scripts/localstack-init.sh
 ```
+
+The script starts `reports-localstack` (`localstack/localstack:3.8.1`, port
+4566) and creates the queue, bucket and table. It does not read `.env`: the
+names default to `reports` / `reports-local` / `reports-jobs` and can be
+overridden with `REPORT_QUEUE_NAME` / `REPORT_BUCKET` / `REPORT_TABLE_NAME`.
+Pin the image: the 2026.x `latest` needs `LOCALSTACK_AUTH_TOKEN` and exits with
+code 55 without it.
 
 The app uses `REPORT_QUEUE_URL=http://localhost:4566/000000000000/reports`
 plus `AWS_ENDPOINT_URL=http://localhost:4566` and dummy credentials; this works
 against the pinned image.
+
+**LocalStack is not durable here.** Without a named volume, `docker stop` /
+`docker start` (or a machine reboot) leaves the container running but empty:
+the queue, bucket and table are gone. Re-run `scripts/localstack-init.sh`. This
+bit us on 2026-11-26 — the app started fine and every write returned
+`ResourceNotFoundException`.
 
 **Docker gotcha:** `docker run --rm ...` deletes the container when it exits.
 If LocalStack fails to start, `docker exec` then reports
 `No such container: reports-localstack`. Omit `--rm` while troubleshooting and
 read `docker logs reports-localstack`.
 
-## Verification (last run: 2026-11-23, Tasks 1–3 implemented)
+## Verification (last run: 2026-11-26, persistence in DynamoDB)
 
 | Check | Result |
 | --- | --- |
 | `npm run build` | ✅ |
 | `npm run lint` | ✅ |
 | `npx tsc --noEmit` | ✅ |
-| `npm test` | ✅ 26 passed, 4 todo |
-| `npm run test:e2e` | ✅ 1 file, 5 passed |
+| `npm test` | ✅ 32 passed, 4 todo |
+| `npm run test:e2e` | ✅ 1 file, 5 passed (with LocalStack stopped — hermetic) |
+| Manual run (2026-11-26) | ✅ job created, app killed, restarted → job still there and completed; a second instance on another port read and completed the job created by the first; 2 objects in S3, 2 items in the table, queue drained |
+| Manual smoke (LocalStack 3.8.1, 2026-11-23) | ✅ happy path `PENDING → PROCESSING → COMPLETED` + `s3Url`; failure path `FAILED` + `WORKER_PROCESSING_FAILED` |
 | Manual smoke (LocalStack 3.8.1, 2026-11-20) | ✅ 202 + exact SQS body; SSE snapshot then 2s polls; 404 for unknown id |
-| Manual smoke (LocalStack 3.8.1, 2026-11-23) | ✅ happy path `PENDING → PROCESSING → COMPLETED` + `s3Url`, queue drained 0/0, object in the bucket; failure path `FAILED` + `WORKER_PROCESSING_FAILED` |
 | Failure path (2026-11-13) | ✅ unreachable SQS endpoint → 503, job `FAILED` |
 
 ## Known gaps / risks
@@ -163,6 +175,9 @@ read `docker logs reports-localstack`.
   URL with an expiry is the likely production answer; decide before exposing
   the link.
 - No auth, authorization, rate limiting, or idempotency key on the trigger.
-- No real database; the in-memory repository is per-process.
+- Job state is durable in DynamoDB, but `findAll` ignores `Scan` pagination
+  (`LastEvaluatedKey`); fine at this size, wrong at scale.
+- LocalStack has no persistent volume here: recycling the container loses the
+  queue, bucket and table (see the LocalStack section).
 - `npm audit` reports 5 vulnerabilities (2 low, 1 moderate, 2 high). Not
   triaged; the only fix is a breaking `@nestjs/mau` downgrade.
