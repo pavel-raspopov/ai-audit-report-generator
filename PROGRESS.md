@@ -471,4 +471,7 @@ Task 2 is signed off.
 - [x] SSE hardening — dedupe, heartbeat, stream cap, 2026-11-27.
 - [x] Triage `npm audit` — 0 vulnerabilities after dropping the unused dev-only
   `@nestjs/mau`, 2026-11-27.
+- [x] Public report links (`s3Url`): kept as a permanent public URL by
+  decision — portfolio pet project, mock data, never deployed (MEMORY decision
+  19). Revisit before real data or an AWS deploy.
 - [x] `git init` + first commit (Task 1 snapshot).

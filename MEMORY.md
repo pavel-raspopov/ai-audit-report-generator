@@ -132,9 +132,12 @@
     concurrent streams per process, releasing the slot in the observable
     teardown. The heartbeat timer is cleared on teardown and `unref()`d.
 19. **PDF access (2026-11-26).** The bucket gets a public-read policy on
-    `reports/*`, so `s3Url` is a permanent unauthenticated link. Accepted for
-    this stage; presigned URLs at read time are the production alternative
-    (see Known gaps).
+    `reports/*`, so `s3Url` is a permanent unauthenticated link. **Confirmed
+    2026-11-27** as the deliberate choice for this project's stage: a portfolio
+    pet project with mock data, published on GitHub as a stack example, never
+    deployed. Revisit before any real merchant data or an AWS deploy, where
+    Block Public Access makes the policy fail and the link becomes an
+    unrevocable leak.
 
 ## Commands
 
@@ -218,9 +221,9 @@ read `docker logs reports-localstack`.
   message is deleted, so a transient S3/database outage fails the job for
   good. Add a DLQ + `maxReceiveCount` before production.
 - No real PDF generation or production SQS/S3/DynamoDB resources provisioned.
-- `s3Url` is public and permanent: the bucket policy allows anonymous
-  `GetObject` on `reports/*`. No revocation, no per-user access. Decide before
-  real merchant data goes in; presigned URLs at read time are the alternative.
+- `s3Url` is public and permanent by decision, not by accident (see decision
+  19): fine for mock data on GitHub, must change before real merchant data or
+  an AWS deploy.
 - The SSE route is unauthenticated by design; anyone with a jobId can watch it.
 - Rate-limit counters are a fixed window with a documented overshoot at the
   boundary (no Lua script), and the throttler is **fail-closed**: Redis down
