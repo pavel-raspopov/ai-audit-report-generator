@@ -10,6 +10,10 @@
   HTTP `POST` → SQS → worker → S3 → SSE status stream.
 - **Working dir:** `S:\web\ai-project\nestjs-project` (Git repo, branch `main`;
   initial commit 2026-11-13).
+- **Public presentation (2026-11-27):** project README, CI workflow
+  (`.github/workflows/ci.yml`), MIT license in `package.json`, and
+  `npm run token` for minting a local JWT. Portfolio scope: shown as a stack
+  example, never deployed.
 
 ## Harness
 

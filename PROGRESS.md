@@ -450,6 +450,31 @@ Task 2 is signed off.
 | `npm test` / `npm run test:e2e` | ✅ 37 / 10 passed |
 | `npm run build` / `tsc --noEmit` / `lint` | ✅ |
 
+## Session 2026-11-27 — portfolio preparation
+
+### Done
+
+- [x] `README.md` rewritten for the project (was the AI-harness template text):
+  architecture diagram, stack, quick start, copy-paste demo with a real token,
+  API table with every status code, design decisions, testing, known
+  limitations with production answers, layout, AI-workflow note.
+- [x] `scripts/dev-token.mjs` + `npm run token` — mints a local JWT from
+  `JWT_SECRET` so a reviewer can try the API without an identity provider.
+- [x] `.github/workflows/ci.yml`: `npm ci` → lint → `tsc --noEmit` → unit →
+  build → e2e (hermetic, no services needed).
+- [x] `package.json`: real name (`ai-audit-report-generator`), description,
+  MIT license, `engines.node >= 22`, `token` script; lockfile synced.
+- [x] Hygiene check: no `.env`, no secrets and no personal paths in tracked
+  files; `dist/` and `node_modules/` ignored.
+
+### Verification (2026-11-27)
+
+| Check | Result |
+| --- | --- |
+| README demo, exactly as written | ✅ `npm run token`, POST, replay with the same key returned the same `jobId`, SSE reached `COMPLETED`, public PDF fetched 200 (57 bytes) |
+| `npm test` / `npm run test:e2e` | ✅ 37 / 10 passed |
+| `npm run lint` / `tsc --noEmit` / `build` / prettier | ✅ |
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal

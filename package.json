@@ -1,10 +1,10 @@
 {
-  "name": "nestjs-project",
+  "name": "ai-audit-report-generator",
   "version": "0.0.1",
-  "description": "",
+  "description": "Asynchronous AI audit report generator: HTTP trigger, SQS queue, S3 PDFs, DynamoDB job state and an SSE status stream (NestJS 12, TypeScript, AWS).",
   "author": "",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "nest build",
@@ -19,7 +19,8 @@
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
-    "test:e2e": "vitest run --config ./vitest.config.e2e.ts"
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "token": "node scripts/dev-token.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1177.0",
@@ -55,5 +56,8 @@
     "uuid": "^14.0.3",
     "vite": "^8.0.0",
     "vitest": "^4.1.2"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }
