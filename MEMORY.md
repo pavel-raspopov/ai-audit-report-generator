@@ -125,6 +125,12 @@
     original job (same `jobId`, no second SQS message); same key + different
     body → 409; claimed but unfinished → 409. A failed attempt `release`s the
     key (REMOVE) so the client's retry can proceed.
+20. **SSE hardening (2026-11-27).** The stream emits only changed job versions
+    (`distinctUntilChanged` on `status` + `updatedAt`), sends a heartbeat as a
+    named SSE event every `SSE_HEARTBEAT_MS` (Nest `@Sse` cannot emit a bare
+    comment line), and fails fast with **503** past `SSE_MAX_STREAMS`
+    concurrent streams per process, releasing the slot in the observable
+    teardown. The heartbeat timer is cleared on teardown and `unref()`d.
 19. **PDF access (2026-11-26).** The bucket gets a public-read policy on
     `reports/*`, so `s3Url` is a permanent unauthenticated link. Accepted for
     this stage; presigned URLs at read time are the production alternative
@@ -205,7 +211,11 @@ read `docker logs reports-localstack`.
 - The SSE route is unauthenticated by design; anyone with a jobId can watch it.
 - Rate-limit counters are a fixed window with a documented overshoot at the
   boundary (no Lua script).
-- No throttle on the SSE route at all: a client can open many streams.
+- No throttle on the SSE route and the stream cap is per process, not shared: N
+  instances allow N × `SSE_MAX_STREAMS`. The cap also limits count, not the
+  cost of one stream (each holds a 2s poll).
+- SSE dedupe compares `updatedAt` (millisecond resolution): two writes in the
+  same millisecond would be treated as one version.
 - Job state is durable in DynamoDB, but `findAll` ignores `Scan` pagination
   (`LastEvaluatedKey`); fine at this size, wrong at scale.
 - LocalStack has no persistent volume here: recycling the container loses the

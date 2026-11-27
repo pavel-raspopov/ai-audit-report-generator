@@ -32,6 +32,8 @@ import { ReportsModule } from './reports/reports.module.js';
         THROTTLE_STORAGE: z.enum(['redis', 'memory']).default('redis'),
         THROTTLE_LIMIT: z.coerce.number().int().positive().default(10),
         THROTTLE_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+        SSE_HEARTBEAT_MS: z.coerce.number().int().positive().default(15000),
+        SSE_MAX_STREAMS: z.coerce.number().int().positive().default(100),
       }),
     }),
     CommonModule,

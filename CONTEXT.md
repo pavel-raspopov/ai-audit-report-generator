@@ -114,6 +114,13 @@ Body (validated by `generateReportSchema`, unknown keys rejected):
 - Client contract: the browser's `EventSource` reconnects automatically when
   the server closes the stream, so the client must call `eventSource.close()`
   after a terminal status.
+- Events are deduped: only a changed `status`/`updatedAt` is emitted, so an
+  unchanged job no longer produces an event every 2s.
+- A heartbeat is sent as a named SSE event (`event: heartbeat`, data
+  `{ type: "heartbeat" }`) every `SSE_HEARTBEAT_MS`; clients must ignore it and
+  listen for job data separately.
+- Past `SSE_MAX_STREAMS` concurrent streams the endpoint answers **503**; the
+  slot is released when the stream completes or the client disconnects.
 - Client disconnect: RxJS teardown must stop the interval/subscription.
 - Implemented 2026-11-18: 404, immediate snapshot, 2s polling, terminal
   completion, already-terminal fast path, and teardown on disconnect.
@@ -177,6 +184,8 @@ Wired through `ConfigModule.forRoot({ isGlobal: true, validationSchema })` in
 | `REDIS_URL` | Redis used for rate-limit counters |
 | `THROTTLE_STORAGE` | `redis` (default) or `memory` (tests) |
 | `THROTTLE_LIMIT` / `THROTTLE_TTL_SECONDS` | Requests per window for the trigger |
+| `SSE_HEARTBEAT_MS` | Heartbeat interval for status streams (default 15000) |
+| `SSE_MAX_STREAMS` | Concurrent status streams per process (default 100) |
 
 Use the default AWS credential chain (env, profile, IAM role); do not hardcode
 keys. For LocalStack, use dummy `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.

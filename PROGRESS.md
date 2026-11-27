@@ -397,6 +397,36 @@ Task 2 is signed off.
 - Removed `reports.controller.spec.ts` rather than wiring Throttler + Jwt
   modules into a spec that only asserted "is defined".
 
+## Session 2026-11-27 — SSE hardening
+
+### Implemented
+
+- [x] Dedupe: `distinctUntilChanged` on `status` + `updatedAt` after the
+  snapshot, so an unchanged job no longer produces an event every 2s.
+- [x] Heartbeat: `SSE_HEARTBEAT_MS` (default 15000), emitted as the named SSE
+  event `heartbeat` from an explicit `setInterval` inside a wrapper
+  `Observable`; teardown clears the timer and `unref()` keeps it from holding
+  the process open.
+- [x] Stream cap: `SSE_MAX_STREAMS` (default 100) per process, checked before
+  the observable is returned so the answer is a real 503; the slot is released
+  in teardown on completion or disconnect.
+- [x] e2e SSE parser ignores `event: heartbeat`.
+
+### Verification (2026-11-27)
+
+| Check | Result |
+| --- | --- |
+| `npm run build` / `tsc --noEmit` / `lint` / prettier | ✅ |
+| `npm test` | ✅ 37 passed |
+| `npm run test:e2e` | ✅ 2 files, 10 passed |
+
+### Notes
+
+- The cap is per process: N instances allow N × limit, and it bounds the number
+  of streams, not what one stream costs (each keeps its own 2s poll).
+- The heartbeat is an event, not an SSE comment: Nest's `@Sse` only emits
+  `MessageEvent` objects.
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
@@ -415,5 +445,6 @@ Task 2 is signed off.
   processes.
 - [x] Add auth/rate limiting and an idempotency strategy before exposing the API —
   JWT + `reports:write`, Redis-countered throttle, `Idempotency-Key`, 2026-11-26.
+- [x] SSE hardening — dedupe, heartbeat, stream cap, 2026-11-27.
 - [ ] Triage `npm audit`.
 - [x] `git init` + first commit (Task 1 snapshot).

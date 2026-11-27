@@ -44,6 +44,10 @@ describe('ReportsService', () => {
     },
   };
 
+  // Large by default so functional tests never receive a heartbeat; the
+  // heartbeat test overrides it with a short interval.
+  let heartbeatMs = 1_000_000;
+  let maxStreams = 1_000;
   let sent: SendMessageCommand[];
   let fakeSqs: { send: (command: SendMessageCommand) => Promise<unknown> };
 
@@ -52,11 +56,15 @@ describe('ReportsService', () => {
       if (key === 'REPORT_QUEUE_URL')
         return 'http://localhost:4566/000000000000/reports';
       if (key === 'AWS_REGION') return 'us-east-1';
+      if (key === 'SSE_HEARTBEAT_MS') return heartbeatMs;
+      if (key === 'SSE_MAX_STREAMS') return maxStreams;
       throw new Error(`Missing ${key}`);
     },
   };
 
   beforeEach(async () => {
+    heartbeatMs = 1_000_000;
+    maxStreams = 1_000;
     sent = [];
     fakeSqs = {
       send: async (command: SendMessageCommand) => {
@@ -235,6 +243,92 @@ describe('ReportsService', () => {
       subscription.unsubscribe();
     });
 
+    it('emits only when the job actually changes', async () => {
+      const job = makeJob();
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      const stream = await service.streamJobStatus(job.jobId);
+      const subscription = stream.subscribe((event) => events.push(event));
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toHaveLength(1);
+
+      // Three poll ticks with an unchanged job must not emit again...
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(events).toHaveLength(1);
+      // ...while the poll itself stays alive (poll interval + heartbeat).
+      expect(vi.getTimerCount()).toBe(2);
+
+      await repository.updateStatus(job.jobId, {
+        status: JobStatus.PROCESSING,
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(events).toHaveLength(2);
+      expect(events[1].data).toMatchObject({ status: JobStatus.PROCESSING });
+
+      subscription.unsubscribe();
+    });
+
+    it('sends heartbeats and clears them when the stream completes', async () => {
+      heartbeatMs = 50;
+      const job = makeJob({ status: JobStatus.PROCESSING });
+      await repository.save(job);
+
+      const events: MessageEvent[] = [];
+      const stream = await service.streamJobStatus(job.jobId);
+      const subscription = stream.subscribe((event) => events.push(event));
+
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(50);
+
+      const heartbeats = events.filter((event) => event.type === 'heartbeat');
+      expect(heartbeats).toHaveLength(1);
+      expect(heartbeats[0].data).toEqual({ type: 'heartbeat' });
+
+      await repository.updateStatus(job.jobId, {
+        status: JobStatus.COMPLETED,
+        s3Url: 'http://localhost:4566/reports-local/reports/x.pdf',
+      });
+      await vi.advanceTimersByTimeAsync(2100);
+
+      expect(events.at(-1)?.data).toMatchObject({
+        status: JobStatus.COMPLETED,
+      });
+      // Terminal status ends the stream: heartbeat timer and poll are gone.
+      expect(vi.getTimerCount()).toBe(0);
+
+      subscription.unsubscribe();
+    });
+
+    it('refuses a stream past SSE_MAX_STREAMS and frees the slot on teardown', async () => {
+      maxStreams = 1;
+      const job = makeJob({ status: JobStatus.PROCESSING });
+      await repository.save(job);
+
+      const first = await service.streamJobStatus(job.jobId);
+      const subscription = first.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(service.streamJobStatus(job.jobId)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+
+      subscription.unsubscribe();
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The slot came back: a new client can stream again, and nothing leaks.
+      const third = await service.streamJobStatus(job.jobId);
+      const events: MessageEvent[] = [];
+      const thirdSubscription = third.subscribe((event) => events.push(event));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(events).toHaveLength(1);
+      thirdSubscription.unsubscribe();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('completes after COMPLETED', async () => {
       const job = makeJob();
       await repository.save(job);
@@ -353,7 +447,8 @@ describe('ReportsService', () => {
       await vi.advanceTimersByTimeAsync(2000);
 
       expect(findById).toHaveBeenCalledTimes(2);
-      expect(vi.getTimerCount()).toBe(1);
+      // Poll interval + heartbeat timer.
+      expect(vi.getTimerCount()).toBe(2);
 
       subscription.unsubscribe();
 

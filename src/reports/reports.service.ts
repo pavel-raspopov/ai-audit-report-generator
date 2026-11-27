@@ -13,6 +13,7 @@ import type { MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   concat,
+  distinctUntilChanged,
   filter,
   interval,
   map,
@@ -34,6 +35,7 @@ import { ReportsRepository } from './reports.repository.js';
 @Injectable()
 export class ReportsService {
   private readonly logger = new Logger(ReportsService.name);
+  private activeStreams = 0;
 
   constructor(
     @Inject(SQS_CLIENT) private readonly sqsClient: SQSClient,
@@ -171,10 +173,50 @@ export class ReportsService {
       filter(Boolean),
     );
 
-    return concat(of(job), poll$).pipe(
+    const heartbeatMs = this.config.getOrThrow<number>('SSE_HEARTBEAT_MS');
+    const maxStreams = this.config.getOrThrow<number>('SSE_MAX_STREAMS');
+
+    // Checked before the Observable is returned, so Nest can still answer a
+    // real 503 (once `@Sse` starts writing, the status code is already sent).
+    // The slot is released in the observable's teardown, i.e. on completion or
+    // client disconnect. Nest subscribes immediately after the handler returns;
+    // a stream that were never subscribed would hold a slot until restart.
+    if (this.activeStreams >= maxStreams) {
+      throw new ServiceUnavailableException(
+        'Too many concurrent status streams',
+      );
+    }
+    this.activeStreams += 1;
+
+    const events$ = concat(of(job), poll$).pipe(
+      distinctUntilChanged(
+        (prev, curr) =>
+          prev.status === curr.status && prev.updatedAt === curr.updatedAt,
+      ),
       takeWhile((job) => !this.isTerminal(job.status), true),
       map((job) => ({ data: job })),
     );
+
+    /**
+     * The heartbeat is a separate SSE `event: heartbeat` message, because
+     * `EventSource`/proxies drop a connection that stays silent and Nest's
+     * `@Sse` cannot emit a bare `: comment` line. Teardown clears the timer, so
+     * a completed or disconnected stream leaves nothing running.
+     */
+    return new Observable<MessageEvent>((subscriber) => {
+      const timer = setInterval(() => {
+        subscriber.next({ type: 'heartbeat', data: { type: 'heartbeat' } });
+      }, heartbeatMs);
+      timer.unref?.();
+
+      const subscription = events$.subscribe(subscriber);
+
+      return () => {
+        clearInterval(timer);
+        subscription.unsubscribe();
+        this.activeStreams -= 1;
+      };
+    });
   }
 
   /** Read model used by the SSE endpoint (and future REST endpoints). */

@@ -44,6 +44,11 @@ interface SseStream {
 }
 
 function parseEvent(block: string): SseEvent | null {
+  // Heartbeats are a named SSE event (`event: heartbeat`), not a job snapshot.
+  if (block.includes('event: heartbeat')) {
+    return null;
+  }
+
   let id: string | undefined;
   let data: string | undefined;
 
