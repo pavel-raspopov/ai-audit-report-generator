@@ -185,40 +185,52 @@ read `docker logs reports-localstack`.
 | `npx tsc --noEmit` | ✅ |
 | `npm test` | ✅ 34 passed |
 | `npm run test:e2e` | ✅ 2 files, 10 passed (LocalStack and Redis stopped — hermetic) |
+| `npm audit` | ✅ 0 vulnerabilities (2026-11-27, after dropping unused `@nestjs/mau`) |
 | Manual run (2026-11-26, auth) | ✅ no token → 401, wrong scope → 401, replay → same jobId with one SQS message, 5 allowed then 429, public `s3Url` fetched with 200 without credentials |
 | Manual run (2026-11-26) | ✅ job created, app killed, restarted → job still there and completed; a second instance on another port read and completed the job created by the first; 2 objects in S3, 2 items in the table, queue drained |
 | Manual smoke (LocalStack 3.8.1, 2026-11-23) | ✅ happy path `PENDING → PROCESSING → COMPLETED` + `s3Url`; failure path `FAILED` + `WORKER_PROCESSING_FAILED` |
 | Manual smoke (LocalStack 3.8.1, 2026-11-20) | ✅ 202 + exact SQS body; SSE snapshot then 2s polls; 404 for unknown id |
 | Failure path (2026-11-13) | ✅ unreachable SQS endpoint → 503, job `FAILED` |
 
+## Token issuance (design, not implemented)
+
+- This service only **verifies** tokens; it never mints them. Real tokens come
+  from the caller's identity provider (Auth0 / Cognito / Keycloak / an internal
+  auth service), and tests sign their own with the same secret.
+- HS256 + one shared `JWT_SECRET` is acceptable while a single service verifies.
+  The moment a second service verifies the same tokens, move to **RS256 +
+  JWKS**: a shared HMAC secret lets every verifier *mint* tokens, and a public
+  key cannot. That is the real reason for the migration, not key size.
+- Pin `JWT_ISSUER` and `JWT_AUDIENCE` in production (both optional in dev), so a
+  valid token minted for another service or tenant is rejected rather than
+  accepted.
+- Rotation: with RS256 the `kid` header lets verifiers pick the right JWKS key
+  and roll keys with overlap. With HS256 you would have to accept two secrets
+  at once — not implemented.
+- Revocation: JWTs are stateless. Keep access tokens short (5-15 min) and add a
+  denylist or token-version claim only if immediate revocation is required.
+- Not implemented here: token endpoint, refresh tokens, key rotation, scope
+  catalogue. The scope this API needs is `reports:write`.
+
 ## Known gaps / risks
 
-- SSE holds one 2s interval per connected client; there is no connection cap
-  or heartbeat. Revisit before exposing the endpoint broadly.
 - Task 3 has no dead-letter queue and no retry counter: a `FAILED` job's
   message is deleted, so a transient S3/database outage fails the job for
   good. Add a DLQ + `maxReceiveCount` before production.
-- No real PDF generation, S3 bucket, or production SQS queue provisioned.
-- `s3Url` points at a private object: S3 blocks public access by default, so
-  the URL 403s for a client unless the bucket policy allows reads. A presigned
-  URL with an expiry is the likely production answer; decide before exposing
-  the link.
+- No real PDF generation or production SQS/S3/DynamoDB resources provisioned.
 - `s3Url` is public and permanent: the bucket policy allows anonymous
   `GetObject` on `reports/*`. No revocation, no per-user access. Decide before
-  real merchant data goes in (presigned URLs at read time are the alternative).
-- Nothing in this service mints JWTs, so there is no token issuance, rotation
-  or revocation story yet; HS256 means every verifier shares one secret.
+  real merchant data goes in; presigned URLs at read time are the alternative.
 - The SSE route is unauthenticated by design; anyone with a jobId can watch it.
 - Rate-limit counters are a fixed window with a documented overshoot at the
-  boundary (no Lua script).
-- No throttle on the SSE route and the stream cap is per process, not shared: N
-  instances allow N × `SSE_MAX_STREAMS`. The cap also limits count, not the
-  cost of one stream (each holds a 2s poll).
+  boundary (no Lua script), and the throttler is **fail-closed**: Redis down
+  means the trigger answers 500, because the guard cannot count.
+- No throttle on the SSE route, and the stream cap is per process, not shared:
+  N instances allow N × `SSE_MAX_STREAMS`. The cap limits count, not the cost
+  of one stream (each keeps a 2s poll).
 - SSE dedupe compares `updatedAt` (millisecond resolution): two writes in the
   same millisecond would be treated as one version.
 - Job state is durable in DynamoDB, but `findAll` ignores `Scan` pagination
   (`LastEvaluatedKey`); fine at this size, wrong at scale.
 - LocalStack has no persistent volume here: recycling the container loses the
-  queue, bucket and table (see the LocalStack section).
-- `npm audit` reports 5 vulnerabilities (2 low, 1 moderate, 2 high). Not
-  triaged; the only fix is a breaking `@nestjs/mau` downgrade.
+  queue, buckets, tables and policy (see the LocalStack section).

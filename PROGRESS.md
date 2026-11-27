@@ -427,6 +427,29 @@ Task 2 is signed off.
 - The heartbeat is an event, not an SSE comment: Nest's `@Sse` only emits
   `MessageEvent` objects.
 
+## Session 2026-11-27 — audit triage and token-issuance design
+
+### Done
+
+- [x] `npm audit`: all five advisories (2 low, 1 moderate, 2 high) came from the
+  **dev-only** `@nestjs/mau` chain — `inquirer` → `external-editor`, and
+  `undici`. Nothing in the repo (scripts, config, source) used it, so it was
+  removed rather than downgraded to a breaking `0.0.6`. Result: **0
+  vulnerabilities**, no code changes, build/tests unaffected.
+- [x] Token issuance written down in `MEMORY.md`: this service only verifies;
+  tokens come from an IdP; HS256 for one verifier, RS256 + JWKS as soon as a
+  second service verifies (a shared HMAC secret lets any verifier mint tokens);
+  pin issuer/audience; short-lived tokens + denylist for revocation. None of it
+  is implemented, and that is deliberate.
+
+### Verification (2026-11-27)
+
+| Check | Result |
+| --- | --- |
+| `npm audit` | ✅ 0 vulnerabilities |
+| `npm test` / `npm run test:e2e` | ✅ 37 / 10 passed |
+| `npm run build` / `tsc --noEmit` / `lint` | ✅ |
+
 ## Next up (human-owned)
 
 - [x] Task 2: implement `ReportsService.streamJobStatus` (polling, terminal
@@ -446,5 +469,6 @@ Task 2 is signed off.
 - [x] Add auth/rate limiting and an idempotency strategy before exposing the API —
   JWT + `reports:write`, Redis-countered throttle, `Idempotency-Key`, 2026-11-26.
 - [x] SSE hardening — dedupe, heartbeat, stream cap, 2026-11-27.
-- [ ] Triage `npm audit`.
+- [x] Triage `npm audit` — 0 vulnerabilities after dropping the unused dev-only
+  `@nestjs/mau`, 2026-11-27.
 - [x] `git init` + first commit (Task 1 snapshot).
