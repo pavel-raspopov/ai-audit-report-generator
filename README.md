@@ -1,5 +1,7 @@
 # AI Audit Report Generator
 
+[![CI](https://github.com/pavel-raspopov/ai-audit-report-generator/actions/workflows/ci.yml/badge.svg)](https://github.com/pavel-raspopov/ai-audit-report-generator/actions/workflows/ci.yml)
+
 An asynchronous report-generation service built with **NestJS 12**: the client asks for a report over HTTP, the work happens in a queue-backed worker, and the status streams back over **Server-Sent Events** until the PDF is ready in S3.
 
 The point of the project is the *plumbing*, not the PDF: request/reply over a queue, at-least-once delivery, idempotent consumers, durable job state, authenticated and rate-limited writes, and a status stream a browser can actually consume.
