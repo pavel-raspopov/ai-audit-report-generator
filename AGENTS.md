@@ -73,7 +73,6 @@ Skills live in `.agents/skills/<name>/SKILL.md`. Check for a matching skill befo
 | Framework/library implementation decisions | `source-driven-development` |
 | High-stakes decisions / adversarial review | `doubt-driven-development` |
 | Session start / choosing a skill | `using-agent-skills` |
-| Implementation tutoring / post-task topic summary | `socratic-tutor` |
 
 Lifecycle slash commands are available too: `/spec`, `/plan`, `/build`, `/test`, `/constraints`, `/review`, `/code-simplify`, `/webperf`, `/ship`.
 
@@ -137,8 +136,8 @@ npm run format
 ### Boundaries
 
 - **Tasks 1–3 are implemented — do not rewrite `createReportJob`,
-  `streamJobStatus` or `ReportWorkerService`.** The owner wrote the worker
-  logic for practice: treat it as reviewable code, not scaffolding.
+  `streamJobStatus` or `ReportWorkerService`.** They are production code with
+  their own tests; change them deliberately, never as a drive-by refactor.
 - Do not add AWS SDK calls, database drivers, PDF renderers, or RxJS stream
   logic beyond the existing Task 1 SQS producer as "helpful" extras.
 - Keep job-state access behind `ReportsRepository` (abstract): the DynamoDB

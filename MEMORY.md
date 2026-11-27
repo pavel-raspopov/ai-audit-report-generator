@@ -12,8 +12,8 @@
   initial commit 2026-11-13).
 - **Public presentation (2026-11-27):** project README, CI workflow
   (`.github/workflows/ci.yml`), MIT license in `package.json`, and
-  `npm run token` for minting a local JWT. Portfolio scope: shown as a stack
-  example, never deployed.
+  `npm run token` for minting a local JWT. Published as a public reference
+  implementation; not deployed.
 
 ## Harness
 
@@ -26,12 +26,6 @@
 - `AGENTS.md` (harness) is authoritative; its project-specific section was
   extended for this repo. Do not overwrite it with a Nest-generated `AGENTS.md`.
 - `.gitattributes` pins `* -text` (vendored files byte-identical).
-- Added the `socratic-tutor` skill (from `janestreet/agent_skills`) on
-  2026-11-18 for implementation tutoring and post-task topic summaries.
-- Working mode with the owner (2026-11-20): he writes the implementation while
-  the agent coordinates and points to exact files/functions; after a task the
-  agent summarizes what changed, then asks Socratic questions in a relaxed
-  style (no diagnostic, no skill map).
 
 ## Stack (installed versions)
 
@@ -69,9 +63,10 @@
    interface.
 5. **Tasks 1–3 are implemented.** `createReportJob`, `streamJobStatus` and
    `ReportWorkerService` are done and tested. Do not rewrite them.
-6. **One worker strategy.** `ReportWorkerService` has an `@Interval` stub.
-   The human must choose either `sqs-consumer` or scheduled long-polling, not
-   both. `@nestjs/schedule` is already wired in `AppModule`.
+6. **One worker strategy.** `ReportWorkerService` polls with
+   `@Interval(5_000)` and `ReceiveMessageCommand` (`MaxNumberOfMessages: 1`,
+   `WaitTimeSeconds: 2`). Do not add `sqs-consumer` alongside it;
+   `@nestjs/schedule` is already wired in `AppModule`.
 7. **API prefix.** All routes are under `/api` (`setGlobalPrefix('api')`).
 8. **Task 1 contract.** Persist `AuditReportJob` with `PENDING` first, then
    publish `{ jobId, merchantId }` to SQS. `dateRange` is persisted on the job
@@ -137,8 +132,8 @@
     teardown. The heartbeat timer is cleared on teardown and `unref()`d.
 19. **PDF access (2026-11-26).** The bucket gets a public-read policy on
     `reports/*`, so `s3Url` is a permanent unauthenticated link. **Confirmed
-    2026-11-27** as the deliberate choice for this project's stage: a portfolio
-    pet project with mock data, published on GitHub as a stack example, never
+    2026-11-27** as the deliberate choice for this stage: a reference
+    implementation with mock data, published as a public stack example and not
     deployed. Revisit before any real merchant data or an AWS deploy, where
     Block Public Access makes the policy fail and the link becomes an
     unrevocable leak.

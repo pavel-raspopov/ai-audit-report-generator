@@ -156,7 +156,7 @@ The e2e suite overrides every external client (SQS, DynamoDB, Redis/Throttler), 
 
 ## Known limitations
 
-Deliberate simplifications for a portfolio project, with the production answer:
+Deliberate simplifications for a reference implementation, with the production answer:
 
 | Limitation | Production answer |
 | --- | --- |
@@ -186,7 +186,7 @@ PROGRESS.md           session log and task state
 
 ## AI-assisted workflow
 
-The repository is developed with an AI harness: `AGENTS.md` defines behavioural rules, skill routing and tool routing, and `.agents/skills/` vendors 38 reusable skills (planning, TDD, debugging, code review, security). `CONTEXT.md`, `MEMORY.md` and `PROGRESS.md` are the shared state an agent reads at the start of a session — and they double as the design log for a human reviewer.
+The repository is developed with an AI harness: `AGENTS.md` defines behavioural rules, skill routing and tool routing, and `.agents/skills/` vendors 40 reusable skills (planning, TDD, debugging, code review, security). `CONTEXT.md`, `MEMORY.md` and `PROGRESS.md` are the shared state an agent reads at the start of a session — and they double as the design log for a human reviewer.
 
 ## License
 
